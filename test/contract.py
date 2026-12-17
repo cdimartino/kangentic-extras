@@ -91,8 +91,12 @@ class Contract(unittest.TestCase):
         self.assertEqual(self.response("diff", "Sample API", "Sample API")["diff"], [])
 
     def test_help_selection_and_paths(self):
-        self.assertIn("help", self.response("--help"))
+        help_data = self.response("--help")["help"]
+        self.assertEqual([c["name"] for c in help_data["commands"]], ["list", "inspect", "diff"])
+        self.assertIn("--data", help_data["options"])
         self.assertEqual(self.response("list", "--bad", status=2)["error"], "usage")
+        self.assertEqual(self.response("list", "--all", "--board", "Sample API",
+                                       status=2)["error"], "usage")
         self.assertEqual(self.response("inspect", "sample api", status=3)["error"], "missing")
         self.env["KANGENTIC_DATA"] = str(self.home / "absent")
         self.assertEqual(self.response("list", status=4)["error"], "database")
@@ -124,12 +128,43 @@ class Contract(unittest.TestCase):
         self.sql(self.index, "DROP TABLE projects", "CREATE TABLE projects(id TEXT,name TEXT)")
         self.assertEqual(self.response("list", status=5)["error"], "schema")
 
+    def test_project_filename_must_match_id_exactly(self):
+        # On case-insensitive volumes P0.db would otherwise resolve to p0.db.
+        self.sql(self.index, "UPDATE projects SET id='P0' WHERE id='p1'")
+        self.assertEqual(self.response("inspect", "Sample Web", status=4)["error"],
+                         "database")
+
+    def test_view_cannot_impersonate_registry(self):
+        self.sql(self.index, "ALTER TABLE projects RENAME TO registrations",
+                 """CREATE VIEW projects AS SELECT CAST(id AS TEXT) AS id,
+                    CAST(name AS TEXT) AS name, CAST(path AS TEXT) AS path FROM registrations""",
+                 "CREATE TABLE pragma_table_list(schema, name, type)",
+                 "INSERT INTO pragma_table_list VALUES ('main','projects','table')")
+        self.assertEqual(self.response("list", status=5)["error"], "schema")
+
+    def test_typed_snapshot(self):
+        self.sql(self.index, "ALTER TABLE projects RENAME TO registrations",
+                 "CREATE TABLE projects(id TEXT PRIMARY KEY, name TEXT, path TEXT, ssh_host TEXT)",
+                 "INSERT INTO projects SELECT * FROM registrations")
+        self.sql(self.board, "ALTER TABLE swimlanes RENAME TO original",
+                 """CREATE TABLE swimlanes(id TEXT PRIMARY KEY, name TEXT, role TEXT,
+                    auto_spawn INTEGER, handoff_context INTEGER, max_agents INTEGER,
+                    is_ghost INTEGER, is_archived INTEGER, position INTEGER)""",
+                 "INSERT INTO swimlanes SELECT * FROM original",
+                 "UPDATE swimlanes SET role='' WHERE name='Executing'")
+        self.assertEqual(self.invoke(CLI, "list"),
+                         self.invoke(self.ruby, ROOT / "bin/kextra", "list"))
+
     def test_snapshots(self):
         for suffix in ["-wal", "-shm", "-journal"]:
             sidecar = Path(str(self.board) + suffix)
             sidecar.touch()
             self.assertEqual(self.response("list", status=4)["error"], "snapshot")
             sidecar.unlink()
+        alias = self.home / "alias.db"
+        os.link(self.board, alias)
+        self.assertEqual(self.response("list", status=5)["error"], "invalid")
+        alias.unlink()
         self.sql(self.board, "DROP TABLE swimlanes")
         self.assertEqual(self.response("list", status=5)["error"], "schema")
         moved = self.board.rename(self.home / "outside.db")

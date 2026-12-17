@@ -125,7 +125,7 @@ Writes are atomic per file. A failure partway through a batch can leave earlier 
 
 ## Contributing
 
-Use invented names and synthetic data in examples, tests, and issues. Never submit real boards, logs, private prompts, hostnames, access tokens, or screenshots of work. Check your staged diff and commit identity before publishing. The ignore file allows only the reviewed library paths by default.
+Use invented names and synthetic data in examples, tests, and issues. Never submit real boards, logs, private prompts, hostnames, access tokens, or screenshots of work. Check your staged diff and commit identity before publishing. New source paths are visible to Git by default. Keep private profiles outside the repository.
 
 Run `ruby test/kextra_test.rb` with Minitest installed. Tests build temporary boards and never need your actual registry. See [design notes](DESIGN.md) for possible upstream features and limitations.
 
@@ -140,8 +140,9 @@ is separate from the Ruby menu in `bin/kextra`.
 
 Use closed, checkpointed v0.73.1 snapshots on macOS or Linux. The reader
 opens each file read-only with SQLite immutable mode, rejects symlinked
-database entries, hard links and journal, WAL or SHM sidecars, and checks
-file metadata before and after each query. Keep the directory unchanged
+database entries, mismatched project filename case, hard links and journal,
+WAL or SHM sidecars, and checks file metadata before and after each query.
+Keep the directory unchanged
 throughout the command. There is no cross-file transaction. Never delete
 sidecars to make a snapshot readable.
 

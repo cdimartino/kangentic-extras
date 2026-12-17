@@ -18,8 +18,9 @@ kangentic.local.json
 *.sqlite
 *.sqlite3
 *.db
-*.db-wal
-*.db-shm
+*.db-*
+*.sqlite-*
+*.sqlite3-*
 
 # Build products and developer tools
 target/

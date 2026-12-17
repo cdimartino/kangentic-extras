@@ -56,22 +56,25 @@ impl Store {
 
     pub fn inspect(&self, name: &str) -> Result<Board> {
         let project = exact(self.projects.iter().filter(|p| p.name == name))?;
-        self.load(project)
+        self.load(project, &self.files()?)
     }
 
     pub fn list(&self, names: &[String]) -> Result<Vec<Board>> {
-        if names.is_empty() {
-            return self.projects.iter().map(|p| self.load(p)).collect();
-        }
         let mut seen = HashSet::new();
-        names
-            .iter()
-            .filter(|n| seen.insert(*n))
-            .map(|n| self.inspect(n))
-            .collect()
+        let projects = if names.is_empty() {
+            self.projects.iter().collect()
+        } else {
+            names
+                .iter()
+                .filter(|n| seen.insert(*n))
+                .map(|name| exact(self.projects.iter().filter(|p| p.name == *name)))
+                .collect::<Result<Vec<_>>>()?
+        };
+        let files = self.files()?;
+        projects.into_iter().map(|p| self.load(p, &files)).collect()
     }
 
-    fn load(&self, project: &Project) -> Result<Board> {
+    fn files(&self) -> Result<HashSet<PathBuf>> {
         let folder = self.root.join("projects");
         if !fs::symlink_metadata(&folder)
             .map_err(|_| Error::Database)?
@@ -79,7 +82,21 @@ impl Store {
         {
             return Err(Error::Invalid);
         }
-        let path = folder.join(format!("{}.db", project.id));
+        // An ordinary open can alias distinct IDs on case-insensitive volumes.
+        fs::read_dir(folder)
+            .map_err(|_| Error::Database)?
+            .map(|entry| entry.map(|e| e.path()).map_err(|_| Error::Database))
+            .collect()
+    }
+
+    fn load(&self, project: &Project, files: &HashSet<PathBuf>) -> Result<Board> {
+        let path = self
+            .root
+            .join("projects")
+            .join(format!("{}.db", project.id));
+        if !files.contains(&path) {
+            return Err(Error::Database);
+        }
         let columns = read(&path, columns)?;
         Ok(Board {
             project: project.clone(),
@@ -164,13 +181,14 @@ fn columns(db: &Connection) -> Result<Vec<Column>> {
 
 // Ruby fixtures use untyped columns. Always check dynamic types when decoding rows.
 fn schema(db: &Connection, table: &str, texts: &[&str], integers: &[&str]) -> Result<()> {
+    // A user table named pragma_table_list can shadow the table-valued function.
+    let pragma = match table {
+        "projects" => "PRAGMA main.table_list('projects')",
+        "swimlanes" => "PRAGMA main.table_list('swimlanes')",
+        _ => return Err(Error::Schema),
+    };
     let real: bool = db
-        .query_row(
-            "SELECT EXISTS(SELECT 1 FROM pragma_table_list
-         WHERE schema='main' AND name=? AND type='table')",
-            [table],
-            |r| r.get(0),
-        )
+        .query_row(pragma, [], |r| Ok(r.get::<_, String>("type")? == "table"))
         .map_err(|_| Error::Schema)?;
     if !real {
         return Err(Error::Schema);
