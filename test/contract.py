@@ -22,7 +22,7 @@ class Contract(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
-        self.home = Path(tmp.name)
+        self.home = Path(tmp.name).resolve()
         self.data = self.home / "data"
         self.index = self.data / "index.db"
         self.board = self.data / "projects/p0.db"
@@ -92,7 +92,7 @@ class Contract(unittest.TestCase):
 
     def test_help_selection_and_paths(self):
         help_data = self.response("--help")["help"]
-        self.assertEqual([c["name"] for c in help_data["commands"]], ["list", "inspect", "diff", "configure", "audit", "copy", "set", "prompts"])
+        self.assertEqual([c["name"] for c in help_data["commands"]], ["list", "inspect", "diff", "configure", "audit", "copy", "set", "prompts", "plan", "remove-layer", "rollback", "apply", "verify"])
         self.assertIn("--data", help_data["options"])
         self.assertEqual(self.response("list", "--bad", status=2)["error"], "usage")
         self.assertEqual(self.response("list", "--all", "--board", "Sample API",
@@ -102,6 +102,26 @@ class Contract(unittest.TestCase):
         self.assertEqual(self.response("list", status=4)["error"], "database")
         self.data = self.data.rename(self.home / "test ?#%")
         self.response("--data", "~/test ?#%", "list")
+
+    def test_private_transaction(self):
+        state = self.home / "state"
+        state.mkdir(mode=0o700)
+        args = ["plan", "--state", str(state), "--expires", "4102444800",
+                "set", "--column", "Review", "--set", "autoSpawn=true"]
+        self.response(*args, status=2)
+        self.response("apply", "--state", str(state), status=2)
+        self.response("apply", "--state", str(state), "--closed", status=5)
+        before = self.snapshot()
+        result = subprocess.run([CLI, "--json", *args, "--board", "Sample API"],
+                                env=self.env, stdin=subprocess.DEVNULL, capture_output=True,
+                                text=True, timeout=10)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.snapshot(), before)
+        response = json.loads(result.stdout)
+        if VALIDATOR:
+            VALIDATOR.validate(response)
+        self.assertFalse(response["unchanged"])
+        self.assertEqual(response["plan"]["body"]["targets"][0]["board"], "p0")
 
     def test_bad_rows(self):
         for field, value in [("auto_spawn", "2"), ("handoff_context", "-1"),

@@ -177,8 +177,8 @@ open a project folder. No Rust command connects to a host.
 | 2 | `usage` |
 | 3 | `missing`, `ambiguous` |
 | 4 | `database`, `snapshot` |
-| 5 | `schema`, `invalid`, `duplicate`, `parent`, `cycle` with its path, `legacy`, `conflict` |
-| 6 | Preview returned with blocking diagnostics |
+| 5 | `schema`, `invalid`, `duplicate`, `parent`, `cycle` with its path, `legacy`, `conflict`, `approval`, `replay`, `stale`, `storage`, `recovery`, `blocked` |
+| 6 | Preview blockers or failed transaction report |
 
 Downstream Rust callers can use `kextra_core::data_dir`, `Store::open`,
 `Store::projects`, `Store::list`, `Store::inspect`, `Board::column` and
@@ -253,3 +253,68 @@ plans and feedback private. If the browser fails, use the reachable card link.
 capabilities, launch reviews, grant approvals, publish or move cards. Missing
 or ambiguous stages stop resolution. See [composition and handoff](DESIGN.md)
 for evidence requirements, migration and removal.
+
+## Guarded Rust transactions
+
+Close Kangentic and keep editors closed until verification finishes. Use a
+checkpointed snapshot and absolute canonical paths. The state directory must
+already exist, be owned by the caller and have mode `0700`. Keep it private
+outside repositories and project folders. Keep the entire run history intact.
+Deleting or restoring state can invalidate replay protection and recovery.
+Use a dedicated directory under the private backup location described above.
+
+The following example assumes `data`, `state` and a future Unix timestamp
+`expires` are set. Plan output contains private paths and settings. Send it
+only to a trusted private review surface. Use a restrictive umask if storing
+plans or receipts outside the repository.
+
+```sh
+target/debug/kextra --data "$data" --json plan --state "$state" --expires "$expires" \
+  set --board 'Sample API' --column Review --set maxAgents=1
+```
+
+Use `set`, `copy`, `configure` or `prompts` under `plan` with the same explicit
+selection as the preview commands. Audit stays read-only. The plan command
+creates no files. Stop on `unchanged`. Only `apply --closed` consumes a signed
+receipt and writes. The flag attests that the application is closed.
+SQLite stays read-only. Workflow writes stay blocked in snapshot mode.
+
+### Independent approval
+
+An administrator provisions the independent human reviewer's raw 32-byte
+Ed25519 public key at `/etc/kextra/approver.pub` on Linux or
+`/private/etc/kextra/approver.pub` on macOS. The path must be root-owned
+without symlinks or group or other write access. The signing key stays
+outside the caller's control. There is no local issuance or trust override.
+
+The reviewer must independently display and check the entire `plan.body`,
+including the action, targets, changes, identities, fingerprints, nonce and
+expiry. Recompute `plan.digest` as lowercase hex SHA-256 of the compact UTF-8
+JSON body with object keys recursively sorted by UTF-8 bytes, array order
+preserved and no trailing newline. Use serde_json escaping and lossless
+integers. Reject duplicate keys. Only on explicit human approval sign the
+ASCII string `kextra-human-v1:` followed immediately by the digest, without a
+newline. Supply a JSON object with the original `plan` and the 128 hex
+characters of the detached signature in `signature` on stdin.
+
+```sh
+target/debug/kextra --data "$data" --json apply --state "$state" --closed < "$receipt"
+target/debug/kextra --data "$data" --json verify --state "$state" "$run"
+target/debug/kextra --data "$data" --json rollback --state "$state" --expires "$expires" "$run"
+```
+
+Use `transaction.run` as the run ID. The run directory reserves the nonce
+before mutation. It contains numbered private originals, the Ruby-compatible
+manifest, signed receipt and per-target journal. File replacements are
+atomic individually. A competing non-cooperating editor can still race the
+final check. A failure may leave a partial batch. Inspect `completed`,
+`untouched` and `uncertain` and retain the evidence. Persisted verification
+checks the file and managed values. Effective verification reports `unknown`
+on closed snapshots. Reopen and check the boards separately.
+
+Both `rollback` and `remove-layer` produce new plans requiring separate
+approval and application. Rollback restores only confirmed replacements,
+including originally absent files. It refuses newer edits, ambiguous state
+and changed source evidence. Layer removal uses the verified original
+composition and a fresh preview to restore underlying settings. No command
+publishes changes or grants workflow approval.

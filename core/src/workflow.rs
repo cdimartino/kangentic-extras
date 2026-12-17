@@ -106,7 +106,7 @@ fn resolve<'a>(lanes: &'a [Lane], dest: &Destination) -> Result<Vec<&'a Lane>> {
 }
 
 // Only return the managed range. Never echo the surrounding private prompt.
-fn section(text: &str) -> Result<(Option<Value>, bool)> {
+pub(crate) fn section(text: &str) -> Result<(Option<Value>, bool)> {
     let (managed, other) = match text.split_once(BEGIN) {
         None => (None, text.to_owned()),
         Some((prefix, tail)) => {
@@ -151,6 +151,7 @@ pub fn compose(
     lanes: &[Lane],
     dest: &Destination,
     options: &Configure,
+    live: bool,
 ) -> Result<()> {
     let route = resolve(lanes, dest)?;
     let layer = !options.layers.is_empty();
@@ -167,6 +168,9 @@ pub fn compose(
         }
         for row in i.columns.values() {
             for (field, value) in row {
+                if live && field == "ruleOrder" && value.is_array() {
+                    continue;
+                }
                 if !SURFACES.contains(&field.as_str())
                     && !matches!(
                         field.as_str(),
@@ -217,9 +221,38 @@ pub fn compose(
                 .insert(format!("unsupported {feature}"));
         }
     }
-    plan.report
-        .blockers
-        .insert("Live enforcement unavailable in snapshot mode".into());
+    if !live {
+        plan.report
+            .blockers
+            .insert("Live enforcement unavailable in snapshot mode".into());
+    } else {
+        plan.report.prerequisites.insert("ruleOrder".into());
+        if !inv.is_some_and(|i| i.capabilities.contains("ruleOrder")) {
+            return Err(Error::Blocked);
+        }
+        let order: Vec<_> = route.iter().map(|l| &l.column.id).collect();
+        let current: Vec<_> = lanes
+            .iter()
+            .filter(|l| order.contains(&&l.column.id))
+            .map(|l| &l.column.id)
+            .collect();
+        let existing = inv
+            .and_then(|i| i.columns.get(&route[0].column.id))
+            .and_then(|row| row.get("ruleOrder"));
+        if existing.is_some_and(|v| v != &json!(order) && v != &json!(current)) {
+            return Err(Error::Conflict);
+        }
+        plan.propose(
+            &route[0].column.id,
+            "ruleOrder",
+            existing,
+            json!(order),
+            if base.is_some() { ASTRA } else { LAYER },
+        );
+    }
+    // A mixed collection of managed prompts can indicate an interrupted
+    // migration. A new plan must not silently claim or repair that state.
+    let mut managed_versions = BTreeSet::new();
     let empty = Fields::new();
     for (idx, lane) in route.iter().enumerate() {
         let stage = STAGES[idx];
@@ -262,6 +295,10 @@ pub fn compose(
         let next = &route[idx + 1].column.id;
         if let Some(existing) = row.get("next")
             && existing != next
+            && !(live
+                && stage == "Testing"
+                && existing == &route[6].column.id
+                && row.get("wait") == Some(&json!("native")))
         {
             plan.report
                 .blockers
@@ -305,7 +342,11 @@ pub fn compose(
             let wait = row.get("wait");
             if wait.is_some_and(|v| {
                 !matches!(v.as_str(), Some("none" | "native" | "plannotator"))
-                    || (stage == "Testing" && v != "none")
+                    || (stage == "Testing"
+                        && v != "none"
+                        && !(live
+                            && v == "native"
+                            && row.get("next") == Some(&json!(route[6].column.id))))
                     || (!layer && v == "plannotator")
             }) {
                 plan.report
@@ -351,6 +392,36 @@ pub fn compose(
                     "remove layer with verified receipt {stage} {field}"
                 ));
             }
+            if live {
+                managed_versions.insert(match &managed {
+                    None => 0,
+                    Some(value)
+                        if value
+                            .as_str()
+                            .is_some_and(|v| v.contains(instructions(stage))) =>
+                    {
+                        2
+                    }
+                    Some(_) => 1,
+                });
+                if managed_versions.len() > 1 {
+                    return Err(Error::Conflict);
+                }
+            }
+            if live
+                && let Some(value) = &managed
+                && let Some(p) = &base
+            {
+                let native = format!("{BEGIN}\n{}\n{END}", p.instructions[stage]);
+                let layered = format!(
+                    "{BEGIN}\n{}\n{}\n{END}",
+                    p.instructions[stage],
+                    instructions(stage)
+                );
+                if value != &native && value != &layered {
+                    return Err(Error::Conflict);
+                }
+            }
             if conflict {
                 plan.report
                     .blockers
@@ -387,6 +458,37 @@ pub fn compose(
                     LAYER,
                 );
             }
+        }
+    }
+    if live && managed_versions.contains(&2) {
+        let inventory = inv.ok_or(Error::Blocked)?;
+        for (idx, wait) in [(1, "plannotator"), (4, "none"), (5, "plannotator")] {
+            if inventory
+                .columns
+                .get(&route[idx].column.id)
+                .and_then(|r| r.get("wait"))
+                != Some(&json!(wait))
+            {
+                return Err(Error::Conflict);
+            }
+        }
+        for pair in route.windows(2) {
+            if inventory
+                .columns
+                .get(&pair[0].column.id)
+                .and_then(|r| r.get("next"))
+                != Some(&json!(pair[1].column.id))
+            {
+                return Err(Error::Conflict);
+            }
+        }
+        if inventory
+            .columns
+            .get(&route[0].column.id)
+            .and_then(|r| r.get("ruleOrder"))
+            .is_none()
+        {
+            return Err(Error::Conflict);
         }
     }
     for lane in lanes {
@@ -430,4 +532,8 @@ fn managed_boundaries() {
     ] {
         assert!(section(&invalid).is_err());
     }
+}
+
+pub(crate) fn surface(field: &str) -> bool {
+    SURFACES.contains(&field)
 }

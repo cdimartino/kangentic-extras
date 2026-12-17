@@ -1,4 +1,5 @@
 mod preview;
+mod transaction;
 use clap::{CommandFactory, Parser, Subcommand};
 use kextra_core::{Board, Error, Result, Store, data_dir, diff};
 use serde_json::{Value, json};
@@ -52,6 +53,38 @@ enum Action {
     Set(preview::Settings),
     /// Preview Board Health prompt distribution
     Prompts(preview::Targets),
+    /// Preview a signable, expiring transaction
+    Plan {
+        #[command(flatten)]
+        options: transaction::Options,
+        #[command(subcommand)]
+        edit: transaction::Edit,
+    },
+    /// Preview removal of an applied layer
+    RemoveLayer {
+        #[command(flatten)]
+        options: transaction::Options,
+        run: String,
+    },
+    /// Preview restoration of completed targets
+    Rollback {
+        #[command(flatten)]
+        options: transaction::Options,
+        run: String,
+    },
+    /// Consume a signed transaction on stdin with Kangentic closed
+    Apply {
+        #[arg(long)]
+        state: PathBuf,
+        #[arg(long, required = true)]
+        closed: bool,
+    },
+    /// Compare a recorded run with persisted and effective state
+    Verify {
+        #[arg(long)]
+        state: PathBuf,
+        run: String,
+    },
 }
 
 fn render(board: &Board) {
@@ -77,6 +110,16 @@ fn run(cli: Cli, machine: bool) -> Result<Value> {
         var("XDG_CONFIG_HOME"),
         cfg!(target_os = "macos"),
     )?;
+    if matches!(
+        cli.command,
+        Action::Plan { .. }
+            | Action::RemoveLayer { .. }
+            | Action::Rollback { .. }
+            | Action::Apply { .. }
+            | Action::Verify { .. }
+    ) {
+        return transaction::run(&dir, cli.command, machine);
+    }
     let store = Store::open(&dir)?;
     Ok(match cli.command {
         Action::List { board, .. } => {
@@ -146,13 +189,14 @@ fn main() -> ExitCode {
     };
     let (mut response, status) = match result {
         Ok(data) => {
-            let blocked = data
-                .get("preview")
-                .and_then(Value::as_array)
-                .is_some_and(|rows| {
-                    rows.iter()
-                        .any(|r| r["blockers"].as_array().is_some_and(|a| !a.is_empty()))
-                });
+            let blocked = data["failed"] == true
+                || data
+                    .get("preview")
+                    .and_then(Value::as_array)
+                    .is_some_and(|rows| {
+                        rows.iter()
+                            .any(|r| r["blockers"].as_array().is_some_and(|a| !a.is_empty()))
+                    });
             (data, if blocked { 6 } else { 0 })
         }
         Err(err) => {

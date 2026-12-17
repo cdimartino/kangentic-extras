@@ -4,6 +4,7 @@ pub mod policy;
 pub mod preview;
 mod prompts;
 mod storage;
+pub mod transaction;
 mod workflow;
 use serde::Serialize;
 use std::{collections::BTreeMap, num::NonZeroU64, path::PathBuf};
@@ -13,6 +14,18 @@ use thiserror::Error;
 #[derive(Debug, Error, Serialize, Clone)]
 #[serde(rename_all = "snake_case")]
 pub enum Error {
+    #[error("Independent approval missing, invalid or expired")]
+    Approval,
+    #[error("Approval already consumed")]
+    Replay,
+    #[error("Transaction precondition changed")]
+    Stale,
+    #[error("Unsafe or inaccessible transaction storage")]
+    Storage,
+    #[error("Incomplete or unverifiable recovery evidence")]
+    Recovery,
+    #[error("Resolve preview blockers before applying")]
+    Blocked,
     #[error("Invalid arguments or missing home directory")]
     Usage,
     #[error("Profile inheritance cycle: {0}")]

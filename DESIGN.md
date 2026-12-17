@@ -111,10 +111,12 @@ enforcement from generated text or an inventory declaration.
 
 ### Guarded application and removal
 
-Snapshot mode has no live executor. A future guarded writer must reject
-blockers, require explicit confirmation, record the exact reviewed preview
-and backup, verify current identities and before-state again, and check
-readback. Never write SQLite. A matching re-preview has zero changes.
+The shared Rust transaction engine accepts only an externally signed plan.
+It recomputes the closed snapshot preview and rejects blockers before writing.
+The production adapter supports the three personal column settings and Board
+Health. Only synthetic tests provide a workflow adapter with independent
+capabilities, route order, locks and effective evidence. One replacement
+covers the full route and its managed prompts on each supported board. Never write SQLite. A matching re-preview has zero changes.
 For removal, pass the trusted applied preview and a fresh preview of the same
 composition to `preview::remove_layer`. Restore the underlying `base_value`
 where the layer overrode a simultaneous base change, otherwise restore the
