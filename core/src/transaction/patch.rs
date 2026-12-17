@@ -132,3 +132,55 @@ pub(super) fn verify(preview: &Value, bytes: Option<&[u8]>) -> Result<()> {
     }
     Ok(())
 }
+
+// Compare decimal values before and after serde_json conversion. Formatting
+// differences (e.g. 1.00 vs 1.0) are harmless, rounded digits are not.
+fn decimal(token: &str) -> Result<(bool, String, i64)> {
+    let (mantissa, exponent) = token.split_once(['e', 'E']).unwrap_or((token, "0"));
+    let power = exponent.parse::<i32>().map_err(|_| Error::Invalid)?;
+    let (whole, fraction) = mantissa
+        .trim_start_matches('-')
+        .split_once('.')
+        .unwrap_or((mantissa.trim_start_matches('-'), ""));
+    let digits = format!("{whole}{fraction}");
+    let significant = digits.trim_end_matches('0');
+    let scale = i64::from(power) + whole.len() as i64 - significant.len() as i64;
+    Ok((
+        token.starts_with('-'),
+        significant.trim_start_matches('0').into(),
+        if significant.is_empty() { 0 } else { scale },
+    ))
+}
+
+/// Scan only already validated JSON, skipping escaped contents of strings.
+pub(super) fn check_numbers(bytes: &[u8]) -> Result<()> {
+    let mut i = 0;
+    while i < bytes.len() {
+        match bytes[i] {
+            b'"' => {
+                i += 1;
+                while i < bytes.len() && bytes[i] != b'"' {
+                    i += if bytes[i] == b'\\' { 2 } else { 1 };
+                }
+                i += 1;
+            }
+            b'-' | b'0'..=b'9' => {
+                let start = i;
+                while i < bytes.len()
+                    && matches!(bytes[i], b'0'..=b'9' | b'-' | b'+' | b'.' | b'e' | b'E')
+                {
+                    i += 1;
+                }
+                let token = std::str::from_utf8(&bytes[start..i]).map_err(|_| Error::Invalid)?;
+                let number: serde_json::Number =
+                    serde_json::from_str(token).map_err(|_| Error::Invalid)?;
+                let output = number.to_string();
+                if output != token && decimal(token)? != decimal(&output)? {
+                    return Err(Error::Invalid);
+                }
+            }
+            _ => i += 1,
+        }
+    }
+    Ok(())
+}

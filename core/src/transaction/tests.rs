@@ -187,6 +187,16 @@ impl Adapter for Fixture {
     }
     fn checkpoint(&self, i: usize, phase: &str) -> Result<()> {
         match (self.fault.get(), i, phase) {
+            ("journal", 0, "after") => {
+                let run = fs::read_dir(&self.state)
+                    .unwrap()
+                    .next()
+                    .unwrap()
+                    .unwrap()
+                    .path();
+                fs::write(run.join(".pending-0.replaced"), b"{").unwrap();
+                Ok(())
+            }
             ("source", 1, "after") => {
                 Connection::open(self.data.join("projects/b.db"))
                     .unwrap()
@@ -707,4 +717,67 @@ fn event_prompts_are_versioned_reversible_and_scoped() {
         f.apply(Action::Rollback(applied.run));
         assert_eq!(fs::read(f.file("a")).unwrap(), original);
     }
+}
+
+#[test]
+fn unrelated_numbers_must_round_trip_without_loss() {
+    let f = Fixture::new(false);
+    for token in [
+        "18446744073709551617",
+        "-9223372036854775809",
+        "0.123456789012345678901",
+        "1e-500",
+    ] {
+        let original = format!(r#"{{"other":[{token}]}}"#);
+        fs::write(f.file("a"), &original).unwrap();
+        assert!(matches!(f.engine().plan(f.edit(), 20), Err(Error::Invalid)));
+        assert_eq!(fs::read(f.file("a")).unwrap(), original.as_bytes());
+    }
+    fs::write(
+        f.file("a"),
+        br#"{"other":[1.00,1e-10,18446744073709551615,"escaped\"18446744073709551617"]}"#,
+    )
+    .unwrap();
+    f.apply(f.edit());
+}
+
+#[test]
+fn interrupted_journal_publication_leaves_completed_targets_recoverable() {
+    let f = Fixture::new(false);
+    f.fault.set("journal");
+    let report = f.engine().apply(&f.sign(f.edit())).unwrap();
+    assert!(report.failed());
+    assert_eq!(report.completed, ["a"]);
+    assert_eq!(report.untouched, ["b"]);
+    assert!(!f.state.join(&report.run).join("0.replaced").exists());
+    f.fault.set("");
+    f.apply(Action::Rollback(report.run));
+    assert!(!f.file("a").exists() && !f.file("b").exists());
+}
+
+#[test]
+fn signed_group_survives_replacement_and_restore() {
+    let f = Fixture::new(false);
+    let path = f.file("a");
+    fs::write(&path, b"{}").unwrap();
+    chmod(&path, 0o640);
+    let original = path.metadata().unwrap().gid();
+    let check = || {
+        let current = path.metadata().unwrap();
+        assert_eq!(current.gid(), original);
+        assert_eq!(current.mode() & 0o777, 0o640);
+    };
+    let receipt = f.sign(f.edit());
+    assert_eq!(receipt.plan.body.targets[0].group, Some(original));
+    let applied = f.engine().apply(&receipt).unwrap();
+    assert!(!applied.failed());
+    check();
+    let mut altered = f.sign(Action::Rollback(applied.run));
+    assert_eq!(altered.plan.body.targets[0].group, Some(original));
+    altered.plan.body.targets[0].group = None;
+    assert!(matches!(f.engine().apply(&altered), Err(Error::Approval)));
+    check();
+    f.apply(altered.plan.body.action);
+    check();
+    assert_eq!(fs::read(&path).unwrap(), b"{}");
 }

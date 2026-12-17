@@ -191,6 +191,7 @@ impl Engine<'_> {
                 board: project.id.clone(),
                 path: folder.join(self.adapter.filename()),
                 parent: dir.id()?,
+                group: before.as_ref().map(|s| s.gid),
                 before,
                 after: None,
                 mode: 0o600,
@@ -245,6 +246,9 @@ impl Engine<'_> {
             let bytes = if report.changes.is_empty() {
                 originals[i].clone()
             } else {
+                if let Some(bytes) = &originals[i] {
+                    patch::check_numbers(bytes)?;
+                }
                 Some(patch::render(
                     locals.remove(&t.board).ok_or(Error::Invalid)?,
                     &report.changes,

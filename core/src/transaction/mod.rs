@@ -54,6 +54,7 @@ struct Target {
     before: Option<Stamp>,
     after: Option<String>,
     mode: u32,
+    group: Option<u32>,
     preview: Value,
     capabilities: Option<String>,
 }

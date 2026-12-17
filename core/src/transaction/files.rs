@@ -29,6 +29,7 @@ fn identity(m: &std::fs::Metadata) -> Id {
 pub(super) struct Stamp {
     pub id: Id,
     pub mode: u32,
+    pub gid: u32,
     time: (i64, i64),
     pub hash: String,
 }
@@ -123,18 +124,24 @@ impl Dir {
             {
                 return Err(Error::Storage);
             }
-            Ok((identity(&m), m.mode() & 0o777, (m.ctime(), m.ctime_nsec())))
+            Ok((
+                identity(&m),
+                m.mode() & 0o777,
+                m.gid(),
+                (m.ctime(), m.ctime_nsec()),
+            ))
         };
-        let (id, mode, time) = check()?;
+        let (id, mode, gid, time) = check()?;
         let mut bytes = vec![];
         io((&file).take(LIMIT + 1).read_to_end(&mut bytes))?;
-        if bytes.len() as u64 > LIMIT || (id, mode, time) != check()? {
+        if bytes.len() as u64 > LIMIT || (id, mode, gid, time) != check()? {
             return Err(Error::Stale);
         }
         Ok(Some((
             Stamp {
                 id,
                 mode,
+                gid,
                 time,
                 hash: hash(&bytes),
             },
@@ -148,7 +155,7 @@ impl Dir {
         }
         Ok(bytes)
     }
-    fn write(&self, name: &str, bytes: &[u8], mode: u32) -> Result<Id> {
+    fn write(&self, name: &str, bytes: &[u8], mode: u32, group: Option<u32>) -> Result<Id> {
         if bytes.len() as u64 > LIMIT {
             return Err(Error::Storage);
         }
@@ -158,6 +165,19 @@ impl Dir {
             OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::CLOEXEC | OFlags::NOFOLLOW,
             Mode::RUSR | Mode::WUSR,
         ))?);
+        // Set the approved group before writing private bytes or enabling group access.
+        if let Some(gid) = group
+            && io(file.metadata())?.gid() != gid
+        {
+            if gid == u32::MAX {
+                return Err(Error::Storage);
+            }
+            io(fs::fchown(
+                &file,
+                None,
+                Some(rustix::process::Gid::from_raw(gid)),
+            ))?;
+        }
         io(file.write_all(bytes))?;
         io(fs::fchmod(&file, Mode::from_raw_mode(mode as _)))?;
         io(file.sync_all())?;
@@ -165,28 +185,41 @@ impl Dir {
         Ok(identity(&io(file.metadata())?))
     }
     pub fn save(&self, name: &str, bytes: &[u8]) -> Result<()> {
-        self.write(name, bytes, 0o600).map(drop)
+        // A crash can leave a pending file, never a partial published record.
+        let pending = format!(".pending-{name}");
+        self.write(&pending, bytes, 0o600, None)?;
+        io(fs::renameat_with(
+            &self.0,
+            pending.as_str(),
+            &self.0,
+            name,
+            fs::RenameFlags::NOREPLACE,
+        ))?;
+        io(self.0.sync_all())
     }
     pub fn replace(
         &self,
         name: &str,
         temp: &str,
         content: Option<&[u8]>,
-        mode: u32,
-        absent: bool,
+        target: &Target,
         guard: impl FnOnce(Option<Id>, &dyn Fn() -> Result<()>) -> Result<()>,
     ) -> Result<()> {
         if let Some(bytes) = content {
-            let id = self.write(temp, bytes, mode)?;
+            let id = self.write(temp, bytes, target.mode, target.group)?;
             let result = (|| {
                 guard(Some(id), &|| {
                     let (stamp, read) = self.read(temp)?.ok_or(Error::Stale)?;
-                    if id != stamp.id || read != bytes || stamp.mode != mode {
+                    if id != stamp.id
+                        || read != bytes
+                        || stamp.mode != target.mode
+                        || target.group.is_some_and(|gid| stamp.gid != gid)
+                    {
                         return Err(Error::Stale);
                     }
                     Ok(())
                 })?;
-                if absent {
+                if target.before.is_none() {
                     io(fs::renameat_with(
                         &self.0,
                         temp,

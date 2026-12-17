@@ -278,6 +278,9 @@ selection as the preview commands. Audit stays read-only. The plan command
 creates no files. Stop on `unchanged`. Only `apply --closed` consumes a signed
 receipt and writes. The flag attests that the application is closed.
 SQLite stays read-only. Workflow writes stay blocked in snapshot mode.
+If a settings file contains a number that would lose precision on rewrite,
+planning stops. Replacements preserve the original Unix mode and group.
+If the caller cannot preserve that group, replacement fails.
 
 ### Independent approval
 
@@ -305,7 +308,8 @@ target/debug/kextra --data "$data" --json rollback --state "$state" --expires "$
 
 Use `transaction.run` as the run ID. The run directory reserves the nonce
 before mutation. It contains numbered private originals, the Ruby-compatible
-manifest, signed receipt and per-target journal. File replacements are
+manifest, signed receipt and per-target journal. Only fully written records
+are published. Leave any interrupted pending files untouched. File replacements are
 atomic individually. A competing non-cooperating editor can still race the
 final check. A failure may leave a partial batch. Inspect `completed`,
 `untouched` and `uncertain` and retain the evidence. Persisted verification

@@ -23,7 +23,9 @@ impl Target {
     }
     fn matches(&self, stamp: &Option<Stamp>) -> bool {
         stamp.as_ref().map(|s| &s.hash) == self.after.as_ref()
-            && stamp.as_ref().is_none_or(|s| s.mode == self.mode)
+            && stamp
+                .as_ref()
+                .is_none_or(|s| s.mode == self.mode && self.group.is_none_or(|gid| gid == s.gid))
     }
 }
 enum State {
@@ -76,6 +78,7 @@ impl Engine<'_> {
                 State::Uncertain => return Err(Error::Recovery),
                 State::Completed => (),
             }
+            t.group = t.before.as_ref().map(|s| s.gid);
             let original = if let Some(stamp) = &t.before {
                 let data = run.required(&format!("{i}.json"))?;
                 if stamp.hash != hash(&data) {
@@ -259,8 +262,7 @@ impl Engine<'_> {
                     self.adapter.filename(),
                     &format!(".kextra-{}-{i}", b.nonce),
                     batch.outputs[idx].as_deref(),
-                    t.mode,
-                    t.before.is_none(),
+                    t,
                     |id, check_stage| {
                         staged = id;
                         run.save(&format!("{i}.intent"), &encode(&Intent { id })?)?;
