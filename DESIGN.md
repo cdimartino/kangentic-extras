@@ -79,6 +79,12 @@ cover only the range from `<!-- kextra:begin -->` through `<!-- kextra:end -->`
 or append a new range. Leave surrounding text and human gates intact. Unmanaged
 instructions require review because the engine cannot prove compatibility.
 
+The version 1 preset supplies stage entry instructions. Managed prompt
+revision 2 renders initialization, entry, turn completion, recovery,
+revision and handoff separately. The approval layer replaces the native
+gate in the same range. An unrecognized range blocks the write. Use the
+original receipt to restore it before applying a new composition.
+
 ### Live adapter obligations
 
 The pure functions in `policy` accept authenticated evidence. They return
@@ -87,16 +93,26 @@ verify all bindings and atomically consume a unique transition key before
 acting. Reject stale, duplicated, revoked or expired events. Never infer
 enforcement from generated text or an inventory declaration.
 
-- Deliver /plan interactively and verify actual mode. If received as text,
-  keep the completed draft and retry without changing permissions. Open each
-  original or revised proposal privately. Verify the local review URL and
-  clickable link on that board and task. Remove stale links. Follow
-  `retry_instructions` on failure. Only current explicit approval binds the
-  board, task, session and revision for one handoff. Return feedback privately
-  to the same agent. The layer replaces the corresponding native confirmation.
+- Deliver /plan interactively and verify actual read-only mode. Supply the
+  latest authenticated draft for the active board, task, visit, session and
+  revision. Bind the revision to the exact text and invalidate it on edits.
+  Native proposals use standalone opening and closing tags. Markdown needs
+  the exact final line from trusted workflow configuration. Leave it unset
+  to disable Markdown. A retry can lack turn text and cannot advance.
+- With the layer, verify the current project connection. Retry failed reads
+  at most twice. Reuse a current review. Confirm absence before opening one
+  privately and reconcile uncertain writes before any further action. Verify
+  reachability and attachment on the correct card before showing the link.
+  Keep feedback in the same session. Consume explicit approval exactly once.
+  The layer replaces the corresponding native confirmation.
 - Bind implementation, self-review, tests and local commit to the approved
   proposal. Require fresh isolated independent review of the full branch.
-  Restart review after fixes. Testing records head, base, checks and risks.
+  Reconcile the plan, live criteria and dependencies. Record each explicit
+  deferral with its owning card. Restart review after fixes. Testing takes
+  required commands independently from project policy and verifies a clean
+  reviewed head and base, prerequisites and one passing result per command.
+  Record available counts, justified optional exclusions and residual risks.
+  Exclusions cannot waive a required check.
   Success advances automatically to PR Review without publication in Testing.
 - In PR Review verify the personal destination and privacy checks, then create
   or reuse one PR. Open the private guide for the exact tested diff. Include
@@ -111,10 +127,12 @@ enforcement from generated text or an inventory declaration.
 
 ### Guarded application and removal
 
-Snapshot mode has no live executor. A future guarded writer must reject
-blockers, require explicit confirmation, record the exact reviewed preview
-and backup, verify current identities and before-state again, and check
-readback. Never write SQLite. A matching re-preview has zero changes.
+The shared Rust transaction engine accepts only an externally signed plan.
+It recomputes the closed snapshot preview and rejects blockers before writing.
+The production adapter supports the three personal column settings and Board
+Health. Only synthetic tests provide a workflow adapter with independent
+capabilities, route order, locks and effective evidence. One replacement
+covers the full route and its managed prompts on each supported board. Never write SQLite. A matching re-preview has zero changes.
 For removal, pass the trusted applied preview and a fresh preview of the same
 composition to `preview::remove_layer`. Restore the underlying `base_value`
 where the layer overrode a simultaneous base change, otherwise restore the

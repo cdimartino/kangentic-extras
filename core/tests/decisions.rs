@@ -1,4 +1,56 @@
 use kextra_core::policy::*;
+const PLAN: &str = "<proposed_plan>\nImplement scoped changes.\n</proposed_plan>";
+const REQUIRED: &[RequiredCheck] = &[
+    RequiredCheck {
+        command: "cargo build --workspace --locked",
+        reports_count: false,
+    },
+    RequiredCheck {
+        command: "cargo fmt --all -- --check",
+        reports_count: false,
+    },
+    RequiredCheck {
+        command: "cargo clippy --workspace --all-targets --locked -- -D warnings",
+        reports_count: false,
+    },
+    RequiredCheck {
+        command: "cargo test --workspace --locked",
+        reports_count: true,
+    },
+    RequiredCheck {
+        command: "python3 test/contract.py target/debug/kextra --validate",
+        reports_count: true,
+    },
+    RequiredCheck {
+        command: "ruby test/kextra_test.rb",
+        reports_count: true,
+    },
+    RequiredCheck {
+        command: "security",
+        reports_count: false,
+    },
+    RequiredCheck {
+        command: "privacy",
+        reports_count: false,
+    },
+];
+const RESULTS: [ResultRecord; 8] = {
+    let mut rows = [ResultRecord {
+        command: "",
+        outcome: Checks::Passed,
+        count: None,
+        skipped: 0,
+    }; 8];
+    let mut i = 0;
+    while i < rows.len() {
+        rows[i].command = REQUIRED[i].command;
+        i += 1;
+    }
+    rows[3].count = Some(12);
+    rows[4].count = Some(20);
+    rows[5].count = Some(8);
+    rows
+};
 fn live(stage: Stage) -> Live {
     Live {
         stage,
@@ -25,6 +77,7 @@ fn private_plan_revisions() {
     let q = Proposal {
         board: "board",
         task: "card",
+        visit: "visit",
         session: "one",
         revision: "first",
     };
@@ -40,7 +93,16 @@ fn private_plan_revisions() {
         proposal: q,
         readonly: true,
         actual_plan_mode: true,
-        complete: true,
+        suspended: false,
+        retry: false,
+        latest: Some(Draft {
+            scope: q,
+            text: PLAN,
+        }),
+        turn_text: Some(PLAN),
+        markdown_end: None,
+        connection: Connection::Verified { board: q.board },
+        uncertain_write: false,
         tooling: true,
         link: Some(link),
         receipt: None,
@@ -62,6 +124,176 @@ fn private_plan_revisions() {
             }
         ),
         RetryInteractivePlanKeepingDraft
+    );
+    let retry = Planning {
+        retry: true,
+        turn_text: None,
+        ..p
+    };
+    assert_eq!(
+        planning(l, retry),
+        AwaitOwner {
+            url,
+            retry_browser: true
+        }
+    );
+    assert_eq!(
+        planning(
+            l,
+            Planning {
+                receipt: Some(approval(q)),
+                ..retry
+            }
+        ),
+        AwaitOwner {
+            url,
+            retry_browser: true
+        }
+    );
+    assert_eq!(
+        planning(
+            l,
+            Planning {
+                link: None,
+                ..retry
+            }
+        ),
+        OpenPrivate(q)
+    );
+    let feedback = Planning {
+        receipt: Some(Receipt {
+            decision: Decision::Changes,
+            ..approval(q)
+        }),
+        ..p
+    };
+    assert_eq!(
+        planning(
+            l,
+            Planning {
+                uncertain_write: true,
+                ..feedback
+            }
+        ),
+        ReconcileReview
+    );
+    assert_eq!(
+        planning(
+            l,
+            Planning {
+                connection: Connection::Stale,
+                ..feedback
+            }
+        ),
+        ReconcileReview
+    );
+    assert_eq!(
+        planning(
+            l,
+            Planning {
+                retry: true,
+                ..feedback
+            }
+        ),
+        Hold
+    );
+    for stale in [
+        Proposal { visit: "old", ..q },
+        Proposal {
+            session: "old",
+            ..q
+        },
+        Proposal {
+            revision: "old",
+            ..q
+        },
+        Proposal { task: "other", ..q },
+    ] {
+        assert_eq!(
+            planning(
+                l,
+                Planning {
+                    latest: Some(Draft {
+                        scope: stale,
+                        text: PLAN
+                    }),
+                    ..retry
+                }
+            ),
+            RecoverDraft
+        );
+        assert_eq!(
+            planning(
+                l,
+                Planning {
+                    link: Some(Link {
+                        proposal: stale,
+                        ..link
+                    }),
+                    ..retry
+                }
+            ),
+            ReconcileReview
+        );
+    }
+    for bad in [
+        Planning {
+            latest: None,
+            ..retry
+        },
+        Planning {
+            suspended: true,
+            ..retry
+        },
+        Planning {
+            turn_text: Some("draft"),
+            ..retry
+        },
+        Planning {
+            turn_text: None,
+            ..p
+        },
+    ] {
+        assert_eq!(planning(l, bad), RecoverDraft);
+        assert!(planning(l, bad).retry_instructions().is_some());
+    }
+    for connection in [
+        Connection::Stale,
+        Connection::Verified { board: "other" },
+        Connection::ReadFailed { retries: 2 },
+    ] {
+        assert_eq!(
+            planning(
+                l,
+                Planning {
+                    connection,
+                    link: None,
+                    ..retry
+                }
+            ),
+            ReconcileReview
+        );
+    }
+    assert_eq!(
+        planning(
+            l,
+            Planning {
+                connection: Connection::ReadFailed { retries: 1 },
+                ..retry
+            }
+        ),
+        RetryRead
+    );
+    assert_eq!(
+        planning(
+            l,
+            Planning {
+                uncertain_write: true,
+                link: None,
+                ..retry
+            }
+        ),
+        ReconcileReview
     );
     let p = Planning {
         receipt: Some(approval(q)),
@@ -110,7 +342,7 @@ fn private_plan_revisions() {
                 ..p
             }
         ),
-        RemoveStaleLink
+        ReconcileReview
     );
     for decision in [
         Decision::Dismiss,
@@ -143,8 +375,15 @@ fn private_plan_revisions() {
         revision: "second",
         ..q
     };
-    let revised = Planning { proposal: q2, ..p };
-    assert_eq!(planning(l, revised), RemoveStaleLink);
+    let revised = Planning {
+        proposal: q2,
+        latest: Some(Draft {
+            scope: q2,
+            text: PLAN,
+        }),
+        ..p
+    };
+    assert_eq!(planning(l, revised), Hold);
     let revised = Planning {
         link: Some(Link {
             proposal: q2,
@@ -191,12 +430,13 @@ const REV: Revision = Revision {
     account: "sample",
     repository: "sample/project",
     branch: "topic",
-    head: "head",
-    base: "base",
+    head: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    base: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
     attempt: "one",
     proposal: Proposal {
         board: "board",
         task: "card",
+        visit: "visit",
         session: "one",
         revision: "approved",
     },
@@ -211,6 +451,7 @@ fn passing() -> Delivery<'static> {
     Delivery {
         evidence: Evidence {
             current: REV,
+            required: REQUIRED,
             work: Work {
                 revision: REV,
                 approved_plan: Some(REV.proposal),
@@ -225,16 +466,24 @@ fn passing() -> Delivery<'static> {
                 isolated: true,
                 fresh: true,
                 full_branch: true,
+                reconciled_plan_and_criteria: true,
+                dependencies_checked: true,
+                deferred: &[Deferred {
+                    finding: "wizard",
+                    owner_card: 4,
+                    explicitly_deferred: true,
+                    affects_current_gate: false,
+                }],
+                unresolved: false,
+                risks: "closed snapshot",
                 passed: true,
             }),
             tests: Some(Tests {
                 revision: REV,
-                format: true,
-                clippy: true,
-                locked: true,
-                ruby: true,
-                security: true,
-                privacy: true,
+                clean: true,
+                prerequisites_verified: true,
+                results: &RESULTS,
+                exclusions: &[],
                 evidence: "passed",
                 risks: "reviewed",
             }),
@@ -305,7 +554,7 @@ fn review_testing_and_publication() {
         assert_eq!(delivery(live(stage), invalid), Hold);
     }
     let mut failed = d;
-    failed.evidence.tests.as_mut().unwrap().privacy = false;
+    failed.evidence.tests.as_mut().unwrap().results = &RESULTS[..7];
     assert_eq!(delivery(live(Stage::Testing), failed), Hold);
     assert_eq!(delivery(l, failed), Hold);
     let unpublished = Delivery {
@@ -361,7 +610,7 @@ fn review_testing_and_publication() {
     let old = PullRequest {
         revision: Revision {
             attempt: "old",
-            head: "prior",
+            head: "cccccccccccccccccccccccccccccccccccccccc",
             ..REV
         },
         ..PR
@@ -494,7 +743,7 @@ fn exact_merge_only() {
     );
     let i = Integration {
         request: PR,
-        guarded_head: "head",
+        guarded_head: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         merged: "merge",
         verified_on_main: "merge",
         dependencies_ready: true,
@@ -568,4 +817,131 @@ fn only_current_independent_findings_can_return_work() {
     assert_eq!(delivery(event, d), Action::FixPrivately);
     d.evidence.review.as_mut().unwrap().fresh = false;
     assert_eq!(delivery(event, d), Action::Hold);
+}
+
+#[test]
+fn completion_requires_a_real_final_line() {
+    let marker = Some("PROPOSAL_READY");
+    assert!(complete_proposal(
+        "# Plan\n````text\n```\n`````\nPROPOSAL_READY",
+        marker
+    ));
+    for good in [PLAN, "# Plan\nDo the scoped work.\nPROPOSAL_READY\r\n"] {
+        assert!(complete_proposal(good, marker));
+    }
+    for bad in [
+        "PROPOSAL_READY",
+        "Plan mentions PROPOSAL_READY",
+        "draft\nPROPOSAL_READY\nmore",
+        "draft\nPROPOSAL_READY\n\n",
+        "draft\n PROPOSAL_READY",
+        "example\n```\nPROPOSAL_READY",
+        "# Plan\n````text\n```\nPROPOSAL_READY",
+        "# Plan\n~~~\n    ~~~\nPROPOSAL_READY",
+        "<proposed_plan>\npartial\nPROPOSAL_READY",
+        "<proposed_plan>\n</proposed_plan>",
+        "example\n<proposed_plan>\ntext\n</proposed_plan>",
+        "<proposed_plan>\ntext\n</proposed_plan>\ncomment",
+    ] {
+        assert!(!complete_proposal(bad, marker));
+    }
+    assert!(!complete_proposal("draft\nPROPOSAL_READY", None));
+}
+
+#[test]
+fn required_results_and_review_findings_are_bound_to_this_revision() {
+    use Action::Hold;
+    let testing = live(Stage::Testing);
+    let d = passing();
+    let t = d.evidence.tests.unwrap();
+    for invalid in [
+        Tests { clean: false, ..t },
+        Tests {
+            prerequisites_verified: false,
+            ..t
+        },
+        Tests {
+            results: &[],
+            evidence: "passed",
+            ..t
+        },
+        Tests {
+            revision: Revision {
+                base: "changed",
+                ..REV
+            },
+            ..t
+        },
+        Tests {
+            revision: Revision {
+                head: "changed",
+                ..REV
+            },
+            ..t
+        },
+        Tests {
+            exclusions: &[("optional", "")],
+            ..t
+        },
+        Tests {
+            exclusions: &[("security", "unavailable")],
+            ..t
+        },
+    ] {
+        let mut bad = d;
+        bad.evidence.tests = Some(invalid);
+        assert_eq!(delivery(testing, bad), Hold);
+    }
+    for record in [
+        ResultRecord {
+            outcome: Checks::Missing,
+            ..RESULTS[4]
+        },
+        ResultRecord {
+            outcome: Checks::Failed,
+            ..RESULTS[4]
+        },
+        ResultRecord {
+            skipped: 1,
+            ..RESULTS[4]
+        },
+        ResultRecord {
+            count: None,
+            ..RESULTS[4]
+        },
+        ResultRecord {
+            count: Some(0),
+            ..RESULTS[4]
+        },
+        RESULTS[3],
+    ] {
+        let mut results = RESULTS;
+        results[4] = record;
+        let mut bad = d;
+        bad.evidence.tests.as_mut().unwrap().results = &results;
+        assert_eq!(delivery(testing, bad), Hold);
+    }
+    let finding = d.evidence.review.unwrap().deferred[0];
+    for invalid in [
+        Deferred {
+            owner_card: 0,
+            ..finding
+        },
+        Deferred {
+            explicitly_deferred: false,
+            ..finding
+        },
+        Deferred {
+            affects_current_gate: true,
+            ..finding
+        },
+    ] {
+        let findings = [invalid];
+        let mut bad = d;
+        bad.evidence.review.as_mut().unwrap().deferred = &findings;
+        assert_eq!(delivery(live(Stage::CodeReview), bad), Hold);
+    }
+    let mut bad = d;
+    bad.evidence.review.as_mut().unwrap().unresolved = true;
+    assert_eq!(delivery(live(Stage::CodeReview), bad), Hold);
 }

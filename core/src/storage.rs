@@ -239,7 +239,7 @@ fn schema(db: &Connection, table: &str, texts: &[&str], integers: &[&str]) -> Re
     Ok(())
 }
 
-fn fingerprint(path: &Path) -> Result<(u64, u64, u64, i64, i64)> {
+pub(crate) fn fingerprint(path: &Path) -> Result<(u64, u64, u64, i64, i64)> {
     let m = fs::symlink_metadata(path).map_err(|_| Error::Database)?;
     if !m.is_file() || m.nlink() != 1 {
         return Err(Error::Invalid);

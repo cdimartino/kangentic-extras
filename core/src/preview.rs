@@ -4,7 +4,7 @@ use crate::{
     config::{self, Config, Fields, Rules},
     prompts, workflow,
 };
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -12,18 +12,20 @@ use std::{
     path::PathBuf,
 };
 
+#[derive(Clone, Serialize, Deserialize)]
 pub enum Selection {
     All,
     Boards(Vec<String>),
     Group(BTreeMap<String, String>),
 }
-#[derive(Default)]
+#[derive(Clone, Serialize, Deserialize, Default)]
 pub struct Configure {
     pub template: Option<String>,
     pub profile: Option<String>,
     pub preset: Option<String>,
     pub layers: Vec<String>,
 }
+#[derive(Clone, Serialize, Deserialize)]
 pub enum Operation {
     Configure(Configure),
     Set {
@@ -38,7 +40,7 @@ pub struct Request {
     pub config: Config,
 }
 
-#[derive(Serialize, Clone, Debug, PartialEq)]
+#[derive(Deserialize, Serialize, Clone, Debug, PartialEq)]
 pub struct Change {
     pub target: String,
     pub field: String,
@@ -52,7 +54,7 @@ pub struct Change {
     /// The layer may override a base setting proposed in the same preview.
     pub base_value: Option<Value>,
 }
-#[derive(Serialize, Default)]
+#[derive(Deserialize, Serialize, Clone, Default)]
 pub struct Preview {
     pub board_id: String,
     pub changes: Vec<Change>,
@@ -254,6 +256,17 @@ fn overrides(local: &Value) -> Result<Rules> {
     Ok(rows)
 }
 pub fn preview(store: &Store, request: &Request) -> Result<Vec<Preview>> {
+    compose(store, request, false, |_, dir| {
+        config::optional(&dir.join("kangentic.local.json"))
+    })
+}
+
+pub(crate) fn compose(
+    store: &Store,
+    request: &Request,
+    live: bool,
+    mut read: impl FnMut(&str, &std::path::Path) -> Result<Value>,
+) -> Result<Vec<Preview>> {
     let config = &request.config;
     config.validate()?;
     let names: BTreeSet<_> = match &request.selection {
@@ -307,7 +320,7 @@ pub fn preview(store: &Store, request: &Request) -> Result<Vec<Preview>> {
         {
             return Err(Error::Conflict);
         }
-        let local = config::optional(&dir.join("kangentic.local.json"))?;
+        let local = read(&board.project.id, &dir)?;
         let mut plan = Plan {
             local: overrides(&local)?,
             ..Plan::default()
@@ -362,7 +375,7 @@ pub fn preview(store: &Store, request: &Request) -> Result<Vec<Preview>> {
                     }
                 }
                 if let Some(lanes) = &inventory {
-                    workflow::compose(&mut plan, lanes, dest, options)?;
+                    workflow::compose(&mut plan, lanes, dest, options, live)?;
                 }
                 plan.rules(&board, &dest.exceptions, "exception")?;
                 if let Some(lanes) = inventory {
@@ -421,7 +434,7 @@ mod tests {
         };
         let mut plan = Plan::default();
         plan.report.board_id = "sample".into();
-        workflow::compose(&mut plan, &lanes, dest, &options).unwrap();
+        workflow::compose(&mut plan, &lanes, dest, &options, false).unwrap();
         plan.finish()
     }
 

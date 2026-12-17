@@ -106,7 +106,7 @@ fn resolve<'a>(lanes: &'a [Lane], dest: &Destination) -> Result<Vec<&'a Lane>> {
 }
 
 // Only return the managed range. Never echo the surrounding private prompt.
-fn section(text: &str) -> Result<(Option<Value>, bool)> {
+pub(crate) fn section(text: &str) -> Result<(Option<Value>, bool)> {
     let (managed, other) = match text.split_once(BEGIN) {
         None => (None, text.to_owned()),
         Some((prefix, tail)) => {
@@ -127,23 +127,74 @@ fn section(text: &str) -> Result<(Option<Value>, bool)> {
     Ok((managed, !other.trim().is_empty()))
 }
 
-fn instructions(stage: &str) -> &'static str {
-    match stage {
-        "Planning" => {
-            "Verify interactive native /plan and read-only mode. Preserve completed plans. Automatically open each original or revised proposal privately in local Plannotator. Remove stale links. Require reachable clickable card link, show it on launch failure and offer retry. Only explicit current board/task/session/revision approval advances once. Return private feedback to this same agent. No second native confirmation."
+pub(crate) const PROMPT_REVISION: u32 = 2;
+
+fn prompt(preset: &Preset, stage: &str, field: &str, layer: bool) -> Value {
+    let event = match (field, stage) {
+        ("firstMessage", _) => {
+            "Initialize context only. Do not start work, open reviews, publish or change state. Wait for verified entry."
         }
-        "Executing" => {
-            "Accept the exact approved plan only. Private revision requests invalidate delivery evidence. Repeat independent review and Testing."
+        ("entryPrompt", _) => &preset.instructions[stage],
+        ("recovery", "Planning") => {
+            "Preserve the draft. Do not replay entry or regenerate. On manual retry, even without turn text, read the latest complete proposal for the active read-only Planning visit, session and revision. If unavailable, stale or suspended, hold and explain how to resume and recheck. Never infer approval or advance on retry."
         }
-        "Code Review" => "Require a fresh isolated independent review after fixes.",
-        "Testing" => "Pass only tested revisions automatically to PR Review without owner wait.",
-        "PR Review" => {
-            "Automatically open a private Plannotator guided diff with reading order, file explanations, risks, tests, rollback and PR link. Require explicit current board/task/repository/PR/head/base/review revision approval. Reuse the PR after changes. Return private feedback to Executing."
+        ("recovery", _) => {
+            "Resume by reading current state and reconciling recorded effects. Never replay entry actions or uncertain writes. Hold on missing evidence and explain recovery."
         }
-        _ => {
-            "Recheck the live guided approval and exact tested PR before guarded merge. Verify integration before Done."
+        ("revision", "Planning") => {
+            "Keep the current scope and private feedback in this session. Revise the proposal, invalidate prior decisions and require fresh explicit approval of the new revision."
         }
-    }
+        ("revision", _) => {
+            "Preserve the current approved scope. Keep feedback private. Invalidate stale approvals and results. Route implementation changes through Executing, fresh independent review and Testing."
+        }
+        ("handoff", "Code Review") => {
+            "Preserve scope. Hand off the full reviewed head SHA and base, risks and deferred findings with owning cards. Hold on unresolved correctness, authorization or scope issues."
+        }
+        ("handoff", "Testing") => {
+            "Preserve scope. Hand off the clean tested head and base, prerequisites, commands, outcomes, counts, justified exclusions and risks to PR Review only on verified success. Do not publish."
+        }
+        ("handoff", _) => {
+            "Preserve the current scope and revision. Pass only verified evidence through the authorized transition once. Never treat handoff as approval."
+        }
+        ("turnEnd", "Planning") => {
+            "Accept only a complete <proposed_plan> ending with </proposed_plan> on its own final line or a nonempty Markdown proposal ending with the exact configured completion line. Reject drafts and incidental mentions. Verify the active read-only visit, session and revision. Only a fresh explicit owner decision can advance once."
+        }
+        ("turnEnd", "Executing") => {
+            "Verify implementation against the approved scope, self-review, test results and local commit before fresh independent Code Review."
+        }
+        ("turnEnd", "Code Review") => {
+            "Check the approved plan, live criteria, dependencies, full reviewed SHA and risks. Record deferred findings and owner cards. Require clean independent review after fixes before Testing."
+        }
+        ("turnEnd", "Testing") => {
+            "Recheck the clean reviewed head and base, prerequisites and actual project results. Missing, skipped or failed required checks, drift or a success phrase alone cannot pass. Advance directly to PR Review on verified success without owner wait or publication."
+        }
+        ("turnEnd", "PR Review") => {
+            "Revalidate the single PR, destination, tested head and base, checks and explicit current owner decision. Return requested changes privately to Executing. Hold on stale or missing approval."
+        }
+        ("turnEnd", "Merge") => {
+            "Require guarded integration evidence, the exact merged revision verified on main and ready dependencies before Done."
+        }
+        _ => unreachable!("fixed route and prompt fields"),
+    };
+    let gate = match (layer, stage, field) {
+        (true, "Planning", "turnEnd" | "recovery") => {
+            " Verify the current project connection first. Retry only safe reads at most twice. Reuse the current private Plannotator review. Open once only if confirmed absent. Verify reachability and a clickable link on the correct card before claiming attachment. If the endpoint is stale, attachment fails or a write is uncertain, preserve the draft, hold and explain how to reconnect and reconcile. Never replay a write. Keep feedback private and return it to the same session. Require fresh explicit owner approval for the current project, card, visit, session and revision exactly once. No second native confirmation."
+        }
+        (true, "PR Review", "entryPrompt") => {
+            " Verify the project connection and reuse or open one private Plannotator guided diff for the tested revision. Include reading order, file explanations, risks, tests, rollback and PR link. Verify a reachable attachment on the correct card before claiming success. Retry only safe reads at most twice. Hold and reconcile uncertain writes. Bind explicit approval to the project, card, repository, PR, head, base and review revision."
+        }
+        (true, "Planning" | "PR Review" | "Merge", "entryPrompt" | "turnEnd" | "handoff") => {
+            " Require an explicit current Plannotator decision for the exact scope and revision."
+        }
+        (false, "Planning" | "PR Review" | "Merge", "entryPrompt" | "turnEnd" | "handoff") => {
+            " Keep explicit native owner approval for this exact revision."
+        }
+        _ => "",
+    };
+    let mode = if layer { LAYER } else { ASTRA };
+    json!(format!(
+        "{BEGIN}\n{mode} / prompts v{PROMPT_REVISION} / {stage} / {field}\n{event}{gate}\n{END}"
+    ))
 }
 
 pub fn compose(
@@ -151,10 +202,12 @@ pub fn compose(
     lanes: &[Lane],
     dest: &Destination,
     options: &Configure,
+    live: bool,
 ) -> Result<()> {
     let route = resolve(lanes, dest)?;
     let layer = !options.layers.is_empty();
-    let base = options.preset.as_ref().map(|_| preset()).transpose()?;
+    let spec = preset()?;
+    let base = options.preset.as_ref().map(|_| &spec);
     let inv = dest.inventory.as_ref();
     if let Some(i) = inv {
         if i.board_id != plan.report.board_id
@@ -167,6 +220,9 @@ pub fn compose(
         }
         for row in i.columns.values() {
             for (field, value) in row {
+                if live && field == "ruleOrder" && value.is_array() {
+                    continue;
+                }
                 if !SURFACES.contains(&field.as_str())
                     && !matches!(
                         field.as_str(),
@@ -202,9 +258,19 @@ pub fn compose(
         "singlePR",
         "mainVerification",
         "managedPrompts",
+        "proposalHistory",
+        "projectChecks",
+        "reviewEvidence",
     ]);
     if layer {
-        required.extend(["plannotator", "cardLink", "revisionReceipts", "guidedDiff"]);
+        required.extend([
+            "plannotator",
+            "cardLink",
+            "revisionReceipts",
+            "guidedDiff",
+            "projectConnection",
+            "writeReconciliation",
+        ]);
     }
     if base.is_some() {
         required.extend(["agent", "model", "autoSpawn", "maxAgents"]);
@@ -217,9 +283,38 @@ pub fn compose(
                 .insert(format!("unsupported {feature}"));
         }
     }
-    plan.report
-        .blockers
-        .insert("Live enforcement unavailable in snapshot mode".into());
+    if !live {
+        plan.report
+            .blockers
+            .insert("Live enforcement unavailable in snapshot mode".into());
+    } else {
+        plan.report.prerequisites.insert("ruleOrder".into());
+        if !inv.is_some_and(|i| i.capabilities.contains("ruleOrder")) {
+            return Err(Error::Blocked);
+        }
+        let order: Vec<_> = route.iter().map(|l| &l.column.id).collect();
+        let current: Vec<_> = lanes
+            .iter()
+            .filter(|l| order.contains(&&l.column.id))
+            .map(|l| &l.column.id)
+            .collect();
+        let existing = inv
+            .and_then(|i| i.columns.get(&route[0].column.id))
+            .and_then(|row| row.get("ruleOrder"));
+        if existing.is_some_and(|v| v != &json!(order) && v != &json!(current)) {
+            return Err(Error::Conflict);
+        }
+        plan.propose(
+            &route[0].column.id,
+            "ruleOrder",
+            existing,
+            json!(order),
+            if base.is_some() { ASTRA } else { LAYER },
+        );
+    }
+    // A mixed collection of managed prompts can indicate an interrupted
+    // migration. A new plan must not silently claim or repair that state.
+    let mut managed_versions = BTreeSet::new();
     let empty = Fields::new();
     for (idx, lane) in route.iter().enumerate() {
         let stage = STAGES[idx];
@@ -262,6 +357,10 @@ pub fn compose(
         let next = &route[idx + 1].column.id;
         if let Some(existing) = row.get("next")
             && existing != next
+            && !(live
+                && stage == "Testing"
+                && existing == &route[6].column.id
+                && row.get("wait") == Some(&json!("native")))
         {
             plan.report
                 .blockers
@@ -305,7 +404,11 @@ pub fn compose(
             let wait = row.get("wait");
             if wait.is_some_and(|v| {
                 !matches!(v.as_str(), Some("none" | "native" | "plannotator"))
-                    || (stage == "Testing" && v != "none")
+                    || (stage == "Testing"
+                        && v != "none"
+                        && !(live
+                            && v == "native"
+                            && row.get("next") == Some(&json!(route[6].column.id))))
                     || (!layer && v == "plannotator")
             }) {
                 plan.report
@@ -341,52 +444,95 @@ pub fn compose(
                 None => "",
             };
             let (managed, conflict) = section(text)?;
-            if !layer
-                && managed
-                    .as_ref()
-                    .and_then(Value::as_str)
-                    .is_some_and(|m| m.contains(instructions(stage)))
-            {
-                plan.report.blockers.insert(format!(
-                    "remove layer with verified receipt {stage} {field}"
-                ));
+            let native = prompt(&spec, stage, field, false);
+            let layered = prompt(&spec, stage, field, true);
+            let version = match managed.as_ref() {
+                None => 0,
+                Some(v) if v == &native && base.is_some() => 1,
+                Some(v) if v == &layered && layer => 2,
+                Some(_) => {
+                    plan.report.blockers.insert(format!("verify managed revision or remove layer with verified receipt {stage} {field}"));
+                    continue;
+                }
+            };
+            if live {
+                managed_versions.insert(version);
+                if managed_versions.len() > 1 {
+                    return Err(Error::Conflict);
+                }
             }
             if conflict {
                 plan.report
                     .blockers
                     .insert(format!("review unmanaged {stage} {field}"));
             }
-            let mut body = String::new();
-            if let Some(p) = &base {
-                body.push_str(&p.instructions[stage]);
-                plan.propose(
-                    id,
-                    field,
-                    managed.as_ref(),
-                    json!(format!("{BEGIN}\n{body}\n{END}")),
-                    ASTRA,
-                );
+            if base.is_some() {
+                plan.propose(id, field, managed.as_ref(), native, ASTRA);
             }
             if layer {
-                let standalone = format!("{BEGIN}\n{}\n{END}", instructions(stage));
-                if base.is_none() && managed.as_ref().is_some_and(|m| m != &standalone) {
-                    plan.report
-                        .blockers
-                        .insert(format!("verify managed base {stage} {field}"));
-                    continue;
-                }
-                if !body.is_empty() {
-                    body.push('\n');
-                }
-                body.push_str(instructions(stage));
-                plan.propose(
-                    id,
-                    field,
-                    managed.as_ref(),
-                    json!(format!("{BEGIN}\n{body}\n{END}")),
-                    LAYER,
-                );
+                plan.propose(id, field, managed.as_ref(), layered, LAYER);
             }
+        }
+    }
+    // Removal cannot claim a wait that already matched before installation.
+    // A layer gate without its prompts would survive removal of the layer.
+    if live && managed_versions.contains(&0) {
+        let inventory = inv.ok_or(Error::Blocked)?;
+        if [1, 5].iter().any(|&idx| {
+            inventory
+                .columns
+                .get(&route[idx].column.id)
+                .and_then(|row| row.get("wait"))
+                .is_some_and(|wait| wait == "plannotator")
+        }) {
+            return Err(Error::Conflict);
+        }
+    } else if live {
+        let inventory = inv.ok_or(Error::Blocked)?;
+        let gate = if managed_versions.contains(&2) {
+            "plannotator"
+        } else {
+            "native"
+        };
+        for (idx, wait) in [(1, gate), (4, "none"), (5, gate)] {
+            if inventory
+                .columns
+                .get(&route[idx].column.id)
+                .and_then(|r| r.get("wait"))
+                != Some(&json!(wait))
+            {
+                return Err(Error::Conflict);
+            }
+        }
+        for idx in [3, 5] {
+            if inventory
+                .columns
+                .get(&route[idx].column.id)
+                .and_then(|r| r.get("changes"))
+                != Some(&json!(route[2].column.id))
+            {
+                return Err(Error::Conflict);
+            }
+        }
+        for pair in route.windows(2) {
+            if inventory
+                .columns
+                .get(&pair[0].column.id)
+                .and_then(|r| r.get("next"))
+                != Some(&json!(pair[1].column.id))
+            {
+                return Err(Error::Conflict);
+            }
+        }
+        if inventory
+            .columns
+            .get(&route[0].column.id)
+            .and_then(|r| r.get("ruleOrder"))
+            != Some(&json!(
+                route.iter().map(|lane| &lane.column.id).collect::<Vec<_>>()
+            ))
+        {
+            return Err(Error::Conflict);
         }
     }
     for lane in lanes {
@@ -430,4 +576,8 @@ fn managed_boundaries() {
     ] {
         assert!(section(&invalid).is_err());
     }
+}
+
+pub(crate) fn surface(field: &str) -> bool {
+    SURFACES.contains(&field)
 }

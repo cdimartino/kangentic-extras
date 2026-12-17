@@ -5,7 +5,7 @@
     "version"
   ],
   "minProperties": 2,
-  "maxProperties": 2,
+  "maxProperties": 3,
   "additionalProperties": false,
   "properties": {
     "version": {
@@ -25,7 +25,13 @@
             "conflict",
             "legacy",
             "duplicate",
-            "parent"
+            "parent",
+            "approval",
+            "replay",
+            "stale",
+            "storage",
+            "recovery",
+            "blocked"
           ]
         },
         {
@@ -102,7 +108,12 @@
                   "audit",
                   "copy",
                   "set",
-                  "prompts"
+                  "prompts",
+                  "plan",
+                  "remove-layer",
+                  "rollback",
+                  "apply",
+                  "verify"
                 ]
               },
               "arguments": {
@@ -120,6 +131,147 @@
       "type": "array",
       "items": {
         "$ref": "#/$defs/preview"
+      }
+    },
+    "unchanged": {
+      "type": "boolean"
+    },
+    "failed": {
+      "type": "boolean"
+    },
+    "plan": {
+      "type": "object",
+      "required": [
+        "body",
+        "digest"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "body": {
+          "type": "object",
+          "required": [
+            "version",
+            "action",
+            "nonce",
+            "expires",
+            "data",
+            "state",
+            "state_id",
+            "adapter",
+            "layer_version",
+            "sources",
+            "targets"
+          ],
+          "additionalProperties": false,
+          "properties": {
+            "version": {
+              "const": 1
+            },
+            "action": {
+              "type": "object"
+            },
+            "nonce": {
+              "type": "string",
+              "pattern": "^[a-f0-9]{64}$"
+            },
+            "expires": {
+              "type": "integer"
+            },
+            "data": {
+              "$ref": "#/$defs/text"
+            },
+            "state": {
+              "$ref": "#/$defs/text"
+            },
+            "state_id": {
+              "type": "array",
+              "items": {
+                "type": "integer"
+              },
+              "minItems": 2,
+              "maxItems": 2
+            },
+            "adapter": {
+              "$ref": "#/$defs/text"
+            },
+            "layer_version": {
+              "enum": [1, 2]
+            },
+            "sources": {
+              "type": "object"
+            },
+            "targets": {
+              "type": "array",
+              "minItems": 1,
+              "items": {
+                "$ref": "#/$defs/target"
+              }
+            }
+          }
+        },
+        "digest": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        }
+      }
+    },
+    "transaction": {
+      "type": "object",
+      "required": [
+        "run",
+        "completed",
+        "untouched",
+        "uncertain",
+        "persisted",
+        "effective",
+        "error"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "run": {
+          "type": "string"
+        },
+        "completed": {
+          "$ref": "#/$defs/strings"
+        },
+        "untouched": {
+          "$ref": "#/$defs/strings"
+        },
+        "uncertain": {
+          "$ref": "#/$defs/strings"
+        },
+        "persisted": {
+          "type": "object",
+          "additionalProperties": {
+            "enum": [
+              "verified",
+              "mismatched",
+              "pending_reload",
+              "unknown"
+            ]
+          }
+        },
+        "effective": {
+          "type": "object",
+          "additionalProperties": {
+            "enum": [
+              "verified",
+              "mismatched",
+              "pending_reload",
+              "unknown"
+            ]
+          }
+        },
+        "error": {
+          "oneOf": [
+            {
+              "$ref": "#/properties/error"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
       }
     }
   },
@@ -333,6 +485,132 @@
         "stages"
       ],
       "additionalProperties": false
+    },
+    "target": {
+      "type": "object",
+      "required": [
+        "board",
+        "path",
+        "parent",
+        "before",
+        "after",
+        "mode",
+        "group",
+        "preview",
+        "capabilities"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "board": {
+          "$ref": "#/$defs/text"
+        },
+        "path": {
+          "$ref": "#/$defs/text"
+        },
+        "parent": {
+          "type": "array",
+          "items": {
+            "type": "integer"
+          },
+          "minItems": 2,
+          "maxItems": 2
+        },
+        "before": {
+          "type": [
+            "object",
+            "null"
+          ]
+        },
+        "after": {
+          "oneOf": [
+            {
+              "type": "string",
+              "pattern": "^[a-f0-9]{64}$"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "mode": {
+          "type": "integer"
+        },
+        "group": {
+          "type": ["integer", "null"]
+        },
+        "preview": {
+          "type": "object"
+        },
+        "capabilities": {
+          "oneOf": [
+            {
+              "type": "string",
+              "pattern": "^[a-f0-9]{64}$"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      }
     }
+  },
+  "oneOf": [
+    {
+      "required": [
+        "error"
+      ]
+    },
+    {
+      "required": [
+        "list"
+      ]
+    },
+    {
+      "required": [
+        "inspect"
+      ]
+    },
+    {
+      "required": [
+        "diff"
+      ]
+    },
+    {
+      "required": [
+        "help"
+      ]
+    },
+    {
+      "required": [
+        "preview"
+      ]
+    },
+    {
+      "required": [
+        "plan",
+        "unchanged"
+      ]
+    },
+    {
+      "required": [
+        "transaction",
+        "failed"
+      ]
+    }
+  ],
+  "dependentRequired": {
+    "failed": [
+      "transaction"
+    ],
+    "unchanged": [
+      "plan"
+    ],
+    "plan": [
+      "unchanged"
+    ],
+    "transaction": [
+      "failed"
+    ]
   }
 }

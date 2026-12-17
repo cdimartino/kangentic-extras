@@ -45,7 +45,7 @@ pub struct Settings {
     #[arg(long, required = true)]
     set: Vec<String>,
 }
-pub fn run(store: &Store, action: super::Action, machine: bool) -> Result<Value> {
+fn split(action: super::Action) -> Result<(Targets, Operation, Option<PathBuf>)> {
     use super::Action::*;
     let (t, op, map) = match action {
         ConfigureBoard(o) | Audit(o) => (
@@ -77,6 +77,30 @@ pub fn run(store: &Store, action: super::Action, machine: bool) -> Result<Value>
         Prompts(t) => (t, Operation::Prompts, None),
         _ => return Err(Error::Usage),
     };
+    Ok((t, op, map))
+}
+pub fn edit(action: super::Action) -> Result<kextra_core::transaction::Edit> {
+    use kextra_core::transaction::{Edit, Scope};
+    let (t, operation, map) = split(action)?;
+    let scope = if let Some(group) = t.group {
+        Scope::Group(group)
+    } else if t.all {
+        Scope::All
+    } else if !t.board.is_empty() {
+        Scope::Boards(t.board)
+    } else {
+        return Err(Error::Usage);
+    };
+    Ok(Edit {
+        scope,
+        operation,
+        map,
+        config: t.config,
+    })
+}
+
+pub fn run(store: &Store, action: super::Action, machine: bool) -> Result<Value> {
+    let (t, op, map) = split(action)?;
     let config: config::Config = t
         .config
         .as_deref()
