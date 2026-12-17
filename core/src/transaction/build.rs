@@ -37,16 +37,14 @@ impl Body {
     }
 }
 impl Edit {
-    fn request(&self, body: &mut Body) -> Result<preview::Request> {
-        for path in self.config.iter().chain(&self.map) {
-            body.bind(path.clone())?;
-        }
+    pub fn request(&self) -> Result<preview::Request> {
         let config: config::Config = self
             .config
             .as_deref()
             .map(config::read)
             .transpose()?
             .unwrap_or_default();
+        config.validate()?;
         if self.map.is_some() && (self.config.is_some() || !matches!(self.scope, Scope::Group(_))) {
             return Err(Error::Usage);
         }
@@ -58,17 +56,22 @@ impl Edit {
                 Selection::Boards(names.clone())
             }
             Scope::All => Selection::All,
-            Scope::Group(name) => {
+            Scope::Group(name) | Scope::GroupBoards { group: name, .. } => {
                 let external: Option<config::Groups> =
                     self.map.as_deref().map(config::read).transpose()?;
-                Selection::Group(
-                    external
-                        .as_ref()
-                        .unwrap_or(&config.groups)
-                        .get(name)
-                        .ok_or(Error::Missing)?
-                        .clone(),
-                )
+                let mut members = external
+                    .as_ref()
+                    .unwrap_or(&config.groups)
+                    .get(name)
+                    .ok_or(Error::Missing)?
+                    .clone();
+                if let Scope::GroupBoards { boards, .. } = &self.scope {
+                    members.retain(|name, _| boards.contains(name));
+                    if members.is_empty() || members.len() != boards.len() {
+                        return Err(Error::Conflict);
+                    }
+                }
+                Selection::Group(members)
             }
         };
         Ok(preview::Request {
@@ -123,7 +126,10 @@ impl Engine<'_> {
             }
             Action::Rollback(id) => return self.inverse(body, &id),
         };
-        let mut request = edit.request(&mut body)?;
+        for path in edit.config.iter().chain(&edit.map) {
+            body.bind(path.clone())?;
+        }
+        let mut request = edit.request()?;
         let workflow = matches!(&edit.operation,Operation::Configure(o) if o.preset.is_some() || !o.layers.is_empty());
         if workflow {
             body.layer_version = crate::workflow::PROMPT_REVISION;

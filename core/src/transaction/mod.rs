@@ -10,6 +10,7 @@ use crate::{
     Error, Result, Store, config,
     preview::{self, Operation, Preview, Selection},
 };
+pub use files::ReviewCopy;
 use files::{Dir, Id, Stamp};
 use ring::{
     digest,
@@ -28,6 +29,7 @@ use std::{
 pub enum Scope {
     Boards(Vec<String>),
     Group(String),
+    GroupBoards { group: String, boards: Vec<String> },
     All,
 }
 #[derive(Serialize, Deserialize, Clone)]
@@ -93,7 +95,20 @@ pub struct Plan {
     body: Body,
     digest: String,
 }
+impl Receipt {
+    pub fn matches(&self, plan: &Plan) -> bool {
+        self.plan.digest == plan.digest
+            && Plan::new(self.plan.body.clone())
+                .is_ok_and(|candidate| candidate.digest == plan.digest)
+    }
+}
 impl Plan {
+    pub fn digest(&self) -> &str {
+        &self.digest
+    }
+    pub fn expires(&self) -> u64 {
+        self.body.expires
+    }
     fn new(body: Body) -> Result<Self> {
         let mut value = serde_json::to_value(&body).map_err(|_| Error::Invalid)?;
         value.sort_all_objects();
@@ -132,6 +147,9 @@ pub struct Report {
     error: Option<Error>,
 }
 impl Report {
+    pub fn run_id(&self) -> &str {
+        &self.run
+    }
     pub fn failed(&self) -> bool {
         self.error.is_some()
             || !self.uncertain.is_empty()
@@ -270,6 +288,9 @@ impl<'a> Engine<'a> {
         Ok((dir, r))
     }
     fn plan(&self, action: Action, expires: u64) -> Result<Plan> {
+        Ok(self.prepare(action, expires)?.plan)
+    }
+    fn prepare(&self, action: Action, expires: u64) -> Result<build::Batch> {
         if expires <= self.adapter.now()? {
             return Err(Error::Approval);
         }
@@ -277,7 +298,7 @@ impl<'a> Engine<'a> {
         SystemRandom::new()
             .fill(&mut nonce)
             .map_err(|_| Error::Storage)?;
-        Ok(self.build(action, expires, hex(&nonce))?.plan)
+        self.build(action, expires, hex(&nonce))
     }
 }
 pub fn plan(data: &Path, state: &Path, action: Action, expires: u64) -> Result<Plan> {
@@ -301,4 +322,88 @@ fn evidence(inv: &config::Inventory) -> Result<String> {
         &inv.repository,
         &inv.branch,
     ))?))
+}
+
+/// The exact batch shown to an interactive reviewer. Restore hashes bind
+/// the original formatting as well as the changed JSON values.
+pub struct Review {
+    pub plan: Plan,
+    pub previews: Vec<Preview>,
+    pub restores: Vec<Restore>,
+}
+pub struct Restore {
+    pub board: String,
+    pub current_hash: Option<String>,
+    pub original_hash: Option<String>,
+    pub changes: Vec<RestoredValue>,
+}
+pub struct RestoredValue {
+    pub pointer: String,
+    pub current: Option<Value>,
+    pub original: Option<Value>,
+}
+impl Restore {
+    fn compare(&mut self, pointer: String, current: Option<&Value>, original: Option<&Value>) {
+        if current == original {
+            return;
+        }
+        match (current, original) {
+            (Some(Value::Object(a)), Some(Value::Object(b))) => {
+                for key in a.keys().chain(b.keys()).collect::<BTreeSet<_>>() {
+                    let escaped = key.replace('~', "~0").replace('/', "~1");
+                    self.compare(format!("{pointer}/{escaped}"), a.get(key), b.get(key));
+                }
+            }
+            (Some(Value::Array(a)), Some(Value::Array(b))) => {
+                for i in 0..a.len().max(b.len()) {
+                    self.compare(format!("{pointer}/{i}"), a.get(i), b.get(i));
+                }
+            }
+            _ => self.changes.push(RestoredValue {
+                pointer,
+                current: current.cloned(),
+                original: original.cloned(),
+            }),
+        }
+    }
+}
+impl Engine<'_> {
+    fn review(&self, action: Action, expires: u64) -> Result<Review> {
+        let batch = self.prepare(action, expires)?;
+        let mut previews = vec![];
+        let mut restores = vec![];
+        for ((target, before), after) in batch
+            .plan
+            .body
+            .targets
+            .iter()
+            .zip(batch.originals)
+            .zip(batch.outputs)
+        {
+            if matches!(batch.plan.body.action, Action::Rollback(_)) {
+                let mut restore = Restore {
+                    board: target.board.clone(),
+                    current_hash: target.before.as_ref().map(|s| s.hash.clone()),
+                    original_hash: target.after.clone(),
+                    changes: vec![],
+                };
+                let current = before.as_deref().map(config::parse).transpose()?;
+                let original = after.as_deref().map(config::parse).transpose()?;
+                restore.compare(String::new(), current.as_ref(), original.as_ref());
+                restores.push(restore);
+            } else {
+                previews.push(
+                    serde_json::from_value(target.preview.clone()).map_err(|_| Error::Invalid)?,
+                );
+            }
+        }
+        Ok(Review {
+            plan: batch.plan,
+            previews,
+            restores,
+        })
+    }
+}
+pub fn review(data: &Path, state: &Path, action: Action, expires: u64) -> Result<Review> {
+    Engine::snapshot(data, state).review(action, expires)
 }

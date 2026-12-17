@@ -1,8 +1,7 @@
 use clap::Args;
 use kextra_core::{
-    Error, Result, Store,
-    config::{self, Groups},
-    preview::{self, Configure, Operation, Request, Selection},
+    Error, Result, Store, config,
+    preview::{self, Configure, Operation},
 };
 use serde_json::{Value, json};
 use std::path::PathBuf;
@@ -39,7 +38,7 @@ pub struct Settings {
     #[command(flatten)]
     targets: Targets,
     #[arg(long, conflicts_with = "group")]
-    column: Option<String>,
+    column: Vec<String>,
     #[arg(long, requires = "group", conflicts_with = "config")]
     map: Option<PathBuf>,
     #[arg(long, required = true)]
@@ -48,7 +47,11 @@ pub struct Settings {
 fn split(action: super::Action) -> Result<(Targets, Operation, Option<PathBuf>)> {
     use super::Action::*;
     let (t, op, map) = match action {
-        ConfigureBoard(o) | Audit(o) => (
+        ConfigureBoard {
+            options: o,
+            state: None,
+        }
+        | Audit(o) => (
             o.targets,
             Operation::Configure(Configure {
                 template: o.template,
@@ -66,14 +69,7 @@ fn split(action: super::Action) -> Result<(Targets, Operation, Option<PathBuf>)>
             }),
             None,
         ),
-        Set(o) => (
-            o.targets,
-            Operation::Set {
-                column: o.column,
-                fields: config::settings(&o.set)?,
-            },
-            o.map,
-        ),
+        Set(o) => (o.targets, settings(o.column, &o.set)?, o.map),
         Prompts(t) => (t, Operation::Prompts, None),
         _ => return Err(Error::Usage),
     };
@@ -100,41 +96,13 @@ pub fn edit(action: super::Action) -> Result<kextra_core::transaction::Edit> {
 }
 
 pub fn run(store: &Store, action: super::Action, machine: bool) -> Result<Value> {
-    let (t, op, map) = split(action)?;
-    let config: config::Config = t
-        .config
-        .as_deref()
-        .map(config::read)
-        .transpose()?
-        .unwrap_or_default();
-    let selection = if let Some(group) = t.group {
-        config.validate()?;
-        let external: Groups = map
-            .as_deref()
-            .map(config::read)
-            .transpose()?
-            .unwrap_or_default();
-        let groups = if map.is_some() {
-            &external
-        } else {
-            &config.groups
-        };
-        Selection::Group(groups.get(&group).ok_or(Error::Missing)?.clone())
-    } else if t.all {
-        Selection::All
-    } else if !t.board.is_empty() {
-        Selection::Boards(t.board)
-    } else {
-        return Err(Error::Usage);
-    };
-    let reports = preview::preview(
-        store,
-        &Request {
-            selection,
-            operation: op,
-            config,
-        },
-    )?;
+    let mut edit = edit(action)?;
+    // Read-only previews historically accept repeated board names.
+    if let kextra_core::transaction::Scope::Boards(names) = &mut edit.scope {
+        names.sort();
+        names.dedup();
+    }
+    let reports = preview::preview(store, &edit.request()?)?;
     if !machine {
         for p in &reports {
             println!(
@@ -167,4 +135,31 @@ pub fn run(store: &Store, action: super::Action, machine: bool) -> Result<Value>
         println!("Preview only. No changes written.");
     }
     Ok(json!({"preview":reports}))
+}
+
+pub fn settings(columns: Vec<String>, values: &[String]) -> Result<Operation> {
+    let fields = config::settings(values)?;
+    Ok(if columns.len() > 1 {
+        Operation::SetColumns { columns, fields }
+    } else {
+        Operation::Set {
+            column: columns.into_iter().next(),
+            fields,
+        }
+    })
+}
+
+impl Options {
+    pub fn interactive(&self) -> bool {
+        self.targets.board.is_empty()
+            && !self.targets.all
+            && self.targets.group.is_none()
+            && self.template.is_none()
+            && self.profile.is_none()
+            && self.preset.is_none()
+            && self.layer.is_empty()
+    }
+    pub fn config(&self) -> Option<PathBuf> {
+        self.targets.config.clone()
+    }
 }

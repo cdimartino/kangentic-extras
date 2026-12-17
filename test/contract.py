@@ -103,6 +103,54 @@ class Contract(unittest.TestCase):
         self.data = self.data.rename(self.home / "test ?#%")
         self.response("--data", "~/test ?#%", "list")
 
+    def test_terminal_configure(self):
+        import fcntl
+        import pty
+        import select
+        import struct
+        import termios
+        import time
+
+        self.response("configure", status=2)
+        self.response("configure", status=2, flag="--json")
+        self.assertEqual(subprocess.run([CLI, "configure"], env=self.env,
+                                         stdin=subprocess.DEVNULL, capture_output=True).returncode, 5)
+        before = self.snapshot()
+        master, slave = pty.openpty()
+        self.addCleanup(os.close, master)
+        self.addCleanup(os.close, slave)
+        fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 24, 80, 0, 0))
+        original = termios.tcgetattr(slave)
+        child = subprocess.Popen([CLI, "configure"], env=dict(self.env, NO_COLOR="1"),
+                                 stdin=slave, stdout=slave, stderr=slave)
+        try:
+
+            def until(marker):
+                output = bytearray()
+                deadline = time.monotonic() + 10
+                while marker not in output:
+                    if time.monotonic() >= deadline or child.poll() is not None and not select.select([master], [], [], 0)[0]:
+                        child.kill()
+                        self.fail("terminal did not reach expected screen")
+                    if select.select([master], [], [], 0.1)[0]:
+                        output.extend(os.read(master, 8192))
+                return output
+
+            setup = until(b"F1")
+            self.assertIn(b"\x1b[?1049h", setup)
+            self.assertIn(b"\x1b[?25l", setup)
+            os.write(master, b"3\r2\r0\r")
+            until(b"pending")
+            os.write(master, b"\x04")
+            restored = until(b"\x1b[?1049l")
+            self.assertIn(b"\x1b[?25h", restored)
+            self.assertEqual(child.wait(timeout=5), 0)
+        finally:
+            child.kill()
+            child.wait()
+        self.assertEqual(termios.tcgetattr(slave), original)
+        self.assertEqual(self.snapshot(), before)
+
     def test_private_transaction(self):
         state = self.home / "state"
         state.mkdir(mode=0o700)

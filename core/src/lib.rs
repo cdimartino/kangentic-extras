@@ -14,6 +14,8 @@ use thiserror::Error;
 #[derive(Debug, Error, Serialize, Clone)]
 #[serde(rename_all = "snake_case")]
 pub enum Error {
+    #[error("Configure requires interactive input and output on a working terminal")]
+    Terminal,
     #[error("Independent approval missing, invalid or expired")]
     Approval,
     #[error("Approval already consumed")]

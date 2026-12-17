@@ -155,16 +155,19 @@ impl Dir {
         }
         Ok(bytes)
     }
-    fn write(&self, name: &str, bytes: &[u8], mode: u32, group: Option<u32>) -> Result<Id> {
-        if bytes.len() as u64 > LIMIT {
-            return Err(Error::Storage);
-        }
-        let mut file = File::from(io(fs::openat(
+    fn create_private(&self, name: &str) -> Result<File> {
+        Ok(File::from(io(fs::openat(
             &self.0,
             name,
             OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::CLOEXEC | OFlags::NOFOLLOW,
             Mode::RUSR | Mode::WUSR,
-        ))?);
+        ))?))
+    }
+    fn write(&self, name: &str, bytes: &[u8], mode: u32, group: Option<u32>) -> Result<Id> {
+        if bytes.len() as u64 > LIMIT {
+            return Err(Error::Storage);
+        }
+        let mut file = self.create_private(name)?;
         // Set the approved group before writing private bytes or enabling group access.
         if let Some(gid) = group
             && io(file.metadata())?.gid() != gid
@@ -244,5 +247,53 @@ impl Dir {
             io(fs::unlinkat(&self.0, name, AtFlags::empty()))?;
         }
         io(self.0.sync_all())
+    }
+}
+
+/// Pin the directory and file until the review closes. A failed write
+/// must also release the copy without claiming an existing file.
+pub struct ReviewCopy {
+    dir: Dir,
+    name: String,
+    file: File,
+}
+impl ReviewCopy {
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+}
+impl Drop for ReviewCopy {
+    fn drop(&mut self) {
+        if let Ok(meta) = self.file.metadata()
+            && let Ok(Some((stamp, _))) = self.dir.read(&self.name)
+            && stamp.id == identity(&meta)
+        {
+            let _ = fs::unlinkat(&self.dir.0, self.name.as_str(), AtFlags::empty());
+        }
+    }
+}
+impl Plan {
+    pub fn review_copy(&self, state: &Path) -> Result<ReviewCopy> {
+        let dir = Dir::open(state)?;
+        dir.private()?;
+        if self.body.state != state
+            || dir.id()? != self.body.state_id
+            || Plan::new(self.body.clone())?.digest != self.digest
+        {
+            return Err(Error::Stale);
+        }
+        let name = format!("review-{}.json", self.digest);
+        let bytes = encode(self)?;
+        if bytes.len() as u64 > LIMIT {
+            return Err(Error::Storage);
+        }
+        let file = dir.create_private(&name)?;
+        let mut copy = ReviewCopy { dir, name, file };
+        io(copy.file.write_all(&bytes))?;
+        io(copy.file.sync_all())?;
+        if copy.dir.required(&copy.name)? != bytes {
+            return Err(Error::Stale);
+        }
+        Ok(copy)
     }
 }

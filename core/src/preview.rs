@@ -1,4 +1,5 @@
 //! Shared Configure Board contract. No operation here applies a change.
+pub use crate::workflow::PROMPT_REVISION;
 use crate::{
     Board, Column, Error, Result, Store,
     config::{self, Config, Fields, Rules},
@@ -30,6 +31,10 @@ pub enum Operation {
     Configure(Configure),
     Set {
         column: Option<String>,
+        fields: Fields,
+    },
+    SetColumns {
+        columns: Vec<String>,
         fields: Fields,
     },
     Prompts,
@@ -331,7 +336,7 @@ pub(crate) fn compose(
             Operation::Set { column, fields } => {
                 let label = match (&request.selection, column) {
                     (Selection::Group(g), None) => &g[&name],
-                    (Selection::Boards(_) | Selection::All, Some(c)) => c,
+                    (_, Some(c)) => c,
                     _ => return Err(Error::Usage),
                 };
                 if fields.is_empty() {
@@ -340,6 +345,20 @@ pub(crate) fn compose(
                 let col = board.column(label)?;
                 for (k, v) in fields {
                     plan.set(col, k, v.clone(), "explicit")?;
+                }
+            }
+            Operation::SetColumns { columns, fields } => {
+                if columns.is_empty()
+                    || fields.is_empty()
+                    || columns.iter().collect::<BTreeSet<_>>().len() != columns.len()
+                {
+                    return Err(Error::Usage);
+                }
+                for label in columns {
+                    let col = board.column(label)?;
+                    for (key, value) in fields {
+                        plan.set(col, key, value.clone(), "explicit")?;
+                    }
                 }
             }
             Operation::Configure(options) => {

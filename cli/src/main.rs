@@ -1,5 +1,6 @@
 mod preview;
 mod transaction;
+mod wizard;
 use clap::{CommandFactory, Parser, Subcommand};
 use kextra_core::{Board, Error, Result, Store, data_dir, diff};
 use serde_json::{Value, json};
@@ -38,9 +39,15 @@ enum Action {
     },
     /// Compare settings by exact work column name
     Diff { left: String, right: String },
-    /// Preview profiles, exceptions and opt-in layers
+    /// Open the keyboard wizard or preview explicit profiles, exceptions and layers
     #[command(name = "configure")]
-    ConfigureBoard(preview::Options),
+    ConfigureBoard {
+        #[command(flatten)]
+        options: preview::Options,
+        /// Existing private directory for interactive review and recovery
+        #[arg(long)]
+        state: Option<PathBuf>,
+    },
     /// Check drift and policy without applying changes
     Audit(preview::Options),
     /// Preview exact work-column template defaults
@@ -119,6 +126,14 @@ fn run(cli: Cli, machine: bool) -> Result<Value> {
             | Action::Verify { .. }
     ) {
         return transaction::run(&dir, cli.command, machine);
+    }
+    if let Action::ConfigureBoard { options, state } = &cli.command {
+        if !machine && options.interactive() {
+            return wizard::run(&dir, options.config(), state.as_deref());
+        }
+        if state.is_some() {
+            return Err(Error::Usage);
+        }
     }
     let store = Store::open(&dir)?;
     Ok(match cli.command {
@@ -201,7 +216,7 @@ fn main() -> ExitCode {
         }
         Err(err) => {
             if !machine {
-                eprintln!("{err}");
+                eprintln!("{}", clean(&err.to_string()));
             }
             (json!({"error":err}), err.status())
         }

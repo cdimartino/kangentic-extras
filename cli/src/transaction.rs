@@ -34,7 +34,10 @@ impl Edit {
     fn operation(self) -> Result<Op> {
         Ok(Op::Apply(preview::edit(match self {
             Self::Set(o) => Action::Set(o),
-            Self::Configure(o) => Action::ConfigureBoard(o),
+            Self::Configure(o) => Action::ConfigureBoard {
+                options: o,
+                state: None,
+            },
             Self::Copy { source, targets } => Action::Copy { source, targets },
             Self::Prompts(t) => Action::Prompts(t),
         })?))
