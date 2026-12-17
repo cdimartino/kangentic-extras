@@ -1,91 +1,338 @@
 {
   "title": "kextra v1 response",
   "type": "object",
-  "required": ["version"],
+  "required": [
+    "version"
+  ],
   "minProperties": 2,
   "maxProperties": 2,
   "additionalProperties": false,
   "properties": {
-    "version": {"const": 1},
-    "error": {"enum": ["usage", "missing", "ambiguous", "database", "snapshot", "schema", "invalid"]},
-    "list": {"type": "array", "items": {"$ref": "#/$defs/board"}},
-    "inspect": {"$ref": "#/$defs/board"},
+    "version": {
+      "const": 1
+    },
+    "error": {
+      "oneOf": [
+        {
+          "enum": [
+            "usage",
+            "missing",
+            "ambiguous",
+            "database",
+            "snapshot",
+            "schema",
+            "invalid",
+            "conflict",
+            "legacy",
+            "duplicate",
+            "parent"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "cycle": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "required": [
+            "cycle"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "list": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/board"
+      }
+    },
+    "inspect": {
+      "$ref": "#/$defs/board"
+    },
     "diff": {
       "type": "array",
       "items": {
         "type": "object",
-        "required": ["name", "left", "right"],
+        "required": [
+          "name",
+          "left",
+          "right"
+        ],
         "additionalProperties": false,
         "properties": {
-          "name": {"$ref": "#/$defs/text"},
-          "left": {"$ref": "#/$defs/side"},
-          "right": {"$ref": "#/$defs/side"}
+          "name": {
+            "$ref": "#/$defs/text"
+          },
+          "left": {
+            "$ref": "#/$defs/side"
+          },
+          "right": {
+            "$ref": "#/$defs/side"
+          }
         }
       }
     },
     "help": {
       "type": "object",
-      "required": ["commands", "options"],
+      "required": [
+        "commands",
+        "options"
+      ],
       "additionalProperties": false,
       "properties": {
         "commands": {
           "type": "array",
           "items": {
             "type": "object",
-            "required": ["name", "arguments"],
+            "required": [
+              "name",
+              "arguments"
+            ],
             "additionalProperties": false,
             "properties": {
-              "name": {"enum": ["list", "inspect", "diff"]},
-              "arguments": {"$ref": "#/$defs/strings"}
+              "name": {
+                "enum": [
+                  "list",
+                  "inspect",
+                  "diff",
+                  "configure",
+                  "audit",
+                  "copy",
+                  "set",
+                  "prompts"
+                ]
+              },
+              "arguments": {
+                "$ref": "#/$defs/strings"
+              }
             }
           }
         },
-        "options": {"$ref": "#/$defs/strings"}
+        "options": {
+          "$ref": "#/$defs/strings"
+        }
+      }
+    },
+    "preview": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/preview"
       }
     }
   },
   "$defs": {
-    "text": {"type": "string", "minLength": 1},
-    "strings": {"type": "array", "items": {"$ref": "#/$defs/text"}},
+    "text": {
+      "type": "string",
+      "minLength": 1
+    },
+    "strings": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/text"
+      }
+    },
     "board": {
       "type": "object",
-      "required": ["project", "columns"],
+      "required": [
+        "project",
+        "columns"
+      ],
       "additionalProperties": false,
       "properties": {
         "project": {
           "type": "object",
-          "required": ["id", "name"],
+          "required": [
+            "id",
+            "name"
+          ],
           "additionalProperties": false,
           "properties": {
-            "id": {"type": "string", "pattern": "^[A-Za-z0-9_-]+$"},
-            "name": {"$ref": "#/$defs/text"}
+            "id": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9_-]+$"
+            },
+            "name": {
+              "$ref": "#/$defs/text"
+            }
           }
         },
         "columns": {
           "type": "array",
           "items": {
             "type": "object",
-            "required": ["id", "name", "settings"],
+            "required": [
+              "id",
+              "name",
+              "settings"
+            ],
             "additionalProperties": false,
             "properties": {
-              "id": {"$ref": "#/$defs/text"},
-              "name": {"$ref": "#/$defs/text"},
-              "settings": {"$ref": "#/$defs/settings"}
+              "id": {
+                "$ref": "#/$defs/text"
+              },
+              "name": {
+                "$ref": "#/$defs/text"
+              },
+              "settings": {
+                "$ref": "#/$defs/settings"
+              }
             }
           }
         }
       }
     },
-    "side": {"anyOf": [{"type": "null"}, {"$ref": "#/$defs/settings"}]},
+    "side": {
+      "anyOf": [
+        {
+          "type": "null"
+        },
+        {
+          "$ref": "#/$defs/settings"
+        }
+      ]
+    },
     "settings": {
       "type": "object",
-      "required": ["autoSpawn", "handoffContext", "maxAgents"],
+      "required": [
+        "autoSpawn",
+        "handoffContext",
+        "maxAgents"
+      ],
       "additionalProperties": false,
       "properties": {
-        "autoSpawn": {"type": "boolean"},
-        "handoffContext": {"type": "boolean"},
-        "maxAgents": {"type": ["integer", "null"], "minimum": 1}
+        "autoSpawn": {
+          "type": "boolean"
+        },
+        "handoffContext": {
+          "type": "boolean"
+        },
+        "maxAgents": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 1
+        }
       }
+    },
+    "change": {
+      "type": "object",
+      "properties": {
+        "target": {
+          "type": "string",
+          "minLength": 1
+        },
+        "field": {
+          "type": "string",
+          "minLength": 1
+        },
+        "current": {},
+        "proposed": {},
+        "present": {
+          "type": "boolean"
+        },
+        "delete": {
+          "type": "boolean"
+        },
+        "source": {
+          "type": "string",
+          "minLength": 1
+        },
+        "overridden": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "base_value": {}
+      },
+      "required": [
+        "target",
+        "field",
+        "current",
+        "proposed",
+        "present",
+        "delete",
+        "source",
+        "overridden",
+        "base_value"
+      ],
+      "additionalProperties": false
+    },
+    "preview": {
+      "type": "object",
+      "properties": {
+        "board_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "changes": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/change"
+          }
+        },
+        "matched": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/change"
+          }
+        },
+        "skipped": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "risks": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "prerequisites": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "blockers": {
+          "type": "array",
+          "items": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "confirmation_required": {
+          "type": "boolean"
+        },
+        "stages": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      },
+      "required": [
+        "board_id",
+        "changes",
+        "matched",
+        "skipped",
+        "risks",
+        "prerequisites",
+        "blockers",
+        "confirmation_required",
+        "stages"
+      ],
+      "additionalProperties": false
     }
   }
 }

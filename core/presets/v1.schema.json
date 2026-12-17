@@ -1,0 +1,76 @@
+{
+  "type": "object",
+  "properties": {
+    "name": {
+      "const": "astra-delivery"
+    },
+    "version": {
+      "const": 1
+    },
+    "agent": {
+      "const": "codex"
+    },
+    "model": {
+      "const": "gpt-6.3-astra"
+    },
+    "route": {
+      "const": [
+        "To Do",
+        "Planning",
+        "Executing",
+        "Code Review",
+        "Testing",
+        "PR Review",
+        "Merge",
+        "Done"
+      ]
+    },
+    "instructions": {
+      "type": "object",
+      "properties": {
+        "Planning": {
+          "type": "string",
+          "minLength": 1
+        },
+        "Executing": {
+          "type": "string",
+          "minLength": 1
+        },
+        "Code Review": {
+          "type": "string",
+          "minLength": 1
+        },
+        "Testing": {
+          "type": "string",
+          "minLength": 1
+        },
+        "PR Review": {
+          "type": "string",
+          "minLength": 1
+        },
+        "Merge": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "required": [
+        "Planning",
+        "Executing",
+        "Code Review",
+        "Testing",
+        "PR Review",
+        "Merge"
+      ],
+      "additionalProperties": false
+    }
+  },
+  "required": [
+    "name",
+    "version",
+    "agent",
+    "model",
+    "route",
+    "instructions"
+  ],
+  "additionalProperties": false
+}

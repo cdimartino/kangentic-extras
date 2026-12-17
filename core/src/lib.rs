@@ -1,15 +1,30 @@
 //! Read-only access to closed Kangentic snapshots.
+pub mod config;
+pub mod policy;
+pub mod preview;
+mod prompts;
 mod storage;
+mod workflow;
 use serde::Serialize;
 use std::{collections::BTreeMap, num::NonZeroU64, path::PathBuf};
-pub use storage::Store;
+pub use storage::{Lane, Store};
 use thiserror::Error;
 
-#[derive(Debug, Error, Serialize, Clone, Copy)]
+#[derive(Debug, Error, Serialize, Clone)]
 #[serde(rename_all = "snake_case")]
 pub enum Error {
     #[error("Invalid arguments or missing home directory")]
     Usage,
+    #[error("Profile inheritance cycle: {0}")]
+    Cycle(String),
+    #[error("Missing parent profile")]
+    Parent,
+    #[error("Migrate legacy board prompts in Kangentic first")]
+    Legacy,
+    #[error("Duplicate JSON key")]
+    Duplicate,
+    #[error("Conflicting managed values")]
+    Conflict,
     #[error("No matching board or column")]
     Missing,
     #[error("Name matches multiple entries")]
@@ -25,12 +40,12 @@ pub enum Error {
 }
 
 impl Error {
-    pub fn status(self) -> u8 {
+    pub fn status(&self) -> u8 {
         match self {
             Self::Usage => 2,
             Self::Missing | Self::Ambiguous => 3,
             Self::Database | Self::Snapshot => 4,
-            Self::Schema | Self::Invalid => 5,
+            _ => 5,
         }
     }
 }
