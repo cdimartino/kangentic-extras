@@ -239,6 +239,18 @@ fn undo_warns_for_direct_and_inherited_start_before_approval() {
 }
 
 #[test]
+fn trailing_tab_does_not_confirm_a_signed_plan() {
+    let f = Fixture::new(false);
+    let mut w = preview(&f, "2\n2\n2\n2\n1\n1\n");
+    approve(&f, &mut w);
+    keys(&mut w, "APPLY");
+    assert!(w.key(KeyEvent::from(Key::Tab), 10).unwrap());
+    assert!(!w.key(KeyEvent::from(Key::Enter), 10).unwrap());
+    assert!(!f.file("a").exists());
+    assert_eq!(fs::read_dir(&f.state).unwrap().count(), 0);
+}
+
+#[test]
 fn stale_after_closed_rejected_on_apply() {
     let f = Fixture::new(false);
     let mut w = preview(&f, "2\n2\n2\n2\n1\n1\n");

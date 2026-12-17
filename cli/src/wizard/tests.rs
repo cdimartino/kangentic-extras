@@ -318,7 +318,7 @@ fn cancellation_and_exact_confirmation() {
         }
         f.blank();
     }
-    for wrong in ["apply", " APPLY", "APPLY ", "APPL", ""] {
+    for wrong in ["apply", " APPLY", "APPLY ", "APPL", "", "CLOSED\t"] {
         let mut w = f.wizard();
         journey(&mut w, &steps);
         press(&mut w, Key::Char('r')).unwrap();
@@ -326,9 +326,15 @@ fn cancellation_and_exact_confirmation() {
         let plan: Value = config::read(&copy).unwrap();
         assert_eq!(plan, json!(w.plan.as_ref().unwrap()));
         fs::write(&path, json!({"plan":plan,"signature":""}).to_string()).unwrap();
-        journey(&mut w, &[path.to_str().unwrap(), "CLOSED"]);
+        journey(&mut w, &[path.to_str().unwrap()]);
         assert!(!copy.exists());
-        type_text(&mut w, wrong);
+        if wrong == "CLOSED\t" {
+            type_text(&mut w, "CLOSED");
+            assert!(press(&mut w, Key::Tab).unwrap());
+        } else {
+            journey(&mut w, &["CLOSED"]);
+            type_text(&mut w, wrong);
+        }
         assert!(!press(&mut w, Key::Enter).unwrap());
         f.blank();
     }

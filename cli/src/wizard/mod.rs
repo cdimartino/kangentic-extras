@@ -297,6 +297,13 @@ impl<'a> Wizard<'a> {
             Key::Backspace => {
                 self.page.input.pop();
             }
+            // A pasted tab is whitespace, not focus navigation at a literal gate.
+            Key::Tab
+                if matches!(self.page.step, Step::Closed | Step::Confirm)
+                    && self.page.input.len() < 4096 =>
+            {
+                self.page.input.push('\t');
+            }
             Key::Char(c) if !c.is_control() && self.page.input.len() < 4096 => {
                 self.page.marked.clear();
                 self.page.input.push(c);
