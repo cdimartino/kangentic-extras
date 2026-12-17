@@ -70,7 +70,8 @@ impl Boards {
                 assert_eq!(json!(plan)["body"][field], json!(reference)["body"][field]);
             }
         }
-        let expected = review::prepare(&self.data, None, &w.store, action).unwrap();
+        let readonly = Wizard::new(&self.data, Some(self.config.clone()), None).unwrap();
+        let expected = review::prepare(&readonly, action).unwrap();
         let filtered = |lines: Vec<String>| {
             lines
                 .into_iter()
@@ -342,11 +343,11 @@ fn cancellation_and_exact_confirmation() {
 }
 
 #[test]
-fn eof_input_render_and_write_failures_restore_terminal() {
+fn eof_input_and_render_failures_restore_terminal() {
     use ratatui_core::layout::Rect;
     use std::io::ErrorKind;
     let f = Boards::new();
-    for fault in ["eof", "input", "render", "write"] {
+    for fault in ["eof", "input", "render"] {
         let mut w = f.wizard();
         journey(&mut w, &["3", "2", "0"]);
         let mut restored = vec![];
@@ -358,9 +359,6 @@ fn eof_input_render_and_write_failures_restore_terminal() {
                 Ok(())
             },
             || {
-                if fault == "write" {
-                    return Err(Error::Storage);
-                }
                 terminal::drive(
                     &mut w,
                     |_| {

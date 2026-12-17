@@ -3,10 +3,7 @@ use kextra_core::{
     preview::{self, Operation, Preview, Request, Selection},
     transaction::{self as tx, Action, Plan},
 };
-use std::{
-    path::Path,
-    time::{SystemTime, UNIX_EPOCH},
-};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 pub struct Screen {
     pub lines: Vec<String>,
@@ -161,19 +158,22 @@ fn context(lines: &mut Vec<String>, r: &Request) {
     }
 }
 
-pub fn prepare(data: &Path, state: Option<&Path>, store: &Store, action: Action) -> Result<Screen> {
+pub fn prepare(w: &super::Wizard, action: Action) -> Result<Screen> {
+    let store = &w.store;
+    let state = w.state;
     let mut lines = vec![];
     let mut request = None;
     let mut reports = vec![];
     if let Action::Apply(edit) = &action {
-        let r = edit.request()?;
+        let mut r = edit.request()?;
         context(&mut lines, &r);
-        reports = preview::preview(store, &r)?;
+        reports = w.preview_reports(&mut r)?;
         request = Some(r);
     }
     let blocked = reports.iter().any(|p| !p.blockers.is_empty());
     let mut plan = None;
     let mut count = 0;
+    let mut restart = false;
     if blocked {
         lines.push("Blocked / resolve conflicts and prerequisites first".into());
     } else if let Some(state) = state {
@@ -182,7 +182,14 @@ pub fn prepare(data: &Path, state: Option<&Path>, store: &Store, action: Action)
             .map_err(|_| Error::Approval)?
             .as_secs()
             + 900;
-        match tx::review(data, state, action, expires) {
+        let review = |action| {
+            #[cfg(test)]
+            if let Some(engine) = w.transactions {
+                return engine.review(action, expires);
+            }
+            tx::review(w.data, state, action, expires)
+        };
+        match review(action) {
             Ok(batch) => {
                 if serde_json::json!(reports) != serde_json::json!(batch.previews)
                     && request.is_some()
@@ -192,6 +199,7 @@ pub fn prepare(data: &Path, state: Option<&Path>, store: &Store, action: Action)
                 reports = batch.previews;
                 count = batch.restores.len();
                 for restore in batch.restores {
+                    restart |= restore.may_start_agents;
                     lines.push(format!("Restore {} / exact file SHA-256", restore.board));
                     lines.push(format!(
                         "- {}",
@@ -228,12 +236,14 @@ pub fn prepare(data: &Path, state: Option<&Path>, store: &Store, action: Action)
     } else {
         lines.push("Preview only / supply --state for approval".into());
     }
-    if reports.iter().any(|p| {
-        p.changes
-            .iter()
-            .any(|c| c.field == "autoSpawn" && c.proposed == true)
-    }) {
-        lines.push("Warning / automatic starts may launch agents".into());
+    if restart
+        || reports.iter().any(|p| {
+            p.changes
+                .iter()
+                .any(|c| c.field == "autoSpawn" && c.proposed == true)
+        })
+    {
+        lines.insert(0, "Warning / automatic starts may launch agents".into());
     }
     for p in &reports {
         count += p.changes.len();

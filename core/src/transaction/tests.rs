@@ -901,3 +901,5 @@ fn restored_values_omit_unrelated_settings_and_distinguish_absence() {
     assert_eq!(changes[0].current, Some(json!(true)));
     assert!(changes[0].original.is_none());
 }
+
+mod keyboard;

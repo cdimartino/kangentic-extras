@@ -298,7 +298,7 @@ impl Draft {
                 } else {
                     "false"
                 };
-                crate::preview::settings(
+                kextra_core::preview::settings(
                     self.columns.clone(),
                     &[format!("{}={value}", self.field)],
                 )?

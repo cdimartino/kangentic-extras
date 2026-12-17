@@ -1,6 +1,6 @@
 use clap::Args;
 use kextra_core::{
-    Error, Result, Store, config,
+    Error, Result, Store,
     preview::{self, Configure, Operation},
 };
 use serde_json::{Value, json};
@@ -69,7 +69,7 @@ fn split(action: super::Action) -> Result<(Targets, Operation, Option<PathBuf>)>
             }),
             None,
         ),
-        Set(o) => (o.targets, settings(o.column, &o.set)?, o.map),
+        Set(o) => (o.targets, preview::settings(o.column, &o.set)?, o.map),
         Prompts(t) => (t, Operation::Prompts, None),
         _ => return Err(Error::Usage),
     };
@@ -135,18 +135,6 @@ pub fn run(store: &Store, action: super::Action, machine: bool) -> Result<Value>
         println!("Preview only. No changes written.");
     }
     Ok(json!({"preview":reports}))
-}
-
-pub fn settings(columns: Vec<String>, values: &[String]) -> Result<Operation> {
-    let fields = config::settings(values)?;
-    Ok(if columns.len() > 1 {
-        Operation::SetColumns { columns, fields }
-    } else {
-        Operation::Set {
-            column: columns.into_iter().next(),
-            fields,
-        }
-    })
 }
 
 impl Options {

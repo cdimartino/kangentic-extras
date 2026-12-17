@@ -1,4 +1,6 @@
 //! Read-only access to closed Kangentic snapshots.
+#[cfg(test)]
+extern crate self as kextra_core;
 pub mod config;
 pub mod policy;
 pub mod preview;

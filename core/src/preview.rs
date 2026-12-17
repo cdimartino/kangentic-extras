@@ -39,6 +39,18 @@ pub enum Operation {
     },
     Prompts,
 }
+pub fn settings(columns: Vec<String>, values: &[String]) -> Result<Operation> {
+    let fields = config::settings(values)?;
+    Ok(if columns.len() > 1 {
+        Operation::SetColumns { columns, fields }
+    } else {
+        Operation::Set {
+            column: columns.into_iter().next(),
+            fields,
+        }
+    })
+}
+
 pub struct Request {
     pub selection: Selection,
     pub operation: Operation,
@@ -238,7 +250,7 @@ fn folder(board: &Board) -> Result<PathBuf> {
     }
     Ok(real)
 }
-fn overrides(local: &Value) -> Result<Rules> {
+pub(crate) fn overrides(local: &Value) -> Result<Rules> {
     let mut rows = Rules::new();
     if let Some(cols) = local.get("columns") {
         for row in cols.as_array().ok_or(Error::Invalid)? {

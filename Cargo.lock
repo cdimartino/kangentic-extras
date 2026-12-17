@@ -481,6 +481,9 @@ dependencies = [
 name = "kextra-core"
 version = "0.1.0"
 dependencies = [
+ "crossterm",
+ "ratatui-core",
+ "ratatui-crossterm",
  "ring",
  "rusqlite",
  "rustix",
@@ -488,6 +491,7 @@ dependencies = [
  "serde_json",
  "tempfile",
  "thiserror",
+ "unicode-segmentation",
 ]
 
 [[package]]

@@ -332,6 +332,7 @@ pub struct Review {
     pub restores: Vec<Restore>,
 }
 pub struct Restore {
+    pub may_start_agents: bool,
     pub board: String,
     pub current_hash: Option<String>,
     pub original_hash: Option<String>,
@@ -342,6 +343,33 @@ pub struct RestoredValue {
     pub current: Option<Value>,
     pub original: Option<Value>,
 }
+// Resolve overrides by column ID, including restoration of a missing file.
+fn enables_start(
+    store: &Store,
+    board: &str,
+    current: Option<&Value>,
+    original: Option<&Value>,
+) -> Result<bool> {
+    let project = store
+        .projects()
+        .iter()
+        .find(|p| p.id == board)
+        .ok_or(Error::Stale)?;
+    let before = preview::overrides(current.unwrap_or(&Value::Null))?;
+    let after = preview::overrides(original.unwrap_or(&Value::Null))?;
+    Ok(store.inventory(&project.name)?.iter().any(|lane| {
+        let col = &lane.column;
+        let enabled = |rules: &config::Rules| {
+            rules
+                .get(&col.id)
+                .and_then(|r| r.get("autoSpawn"))
+                .and_then(Value::as_bool)
+                .unwrap_or(col.settings.auto_spawn)
+        };
+        !enabled(&before) && enabled(&after)
+    }))
+}
+
 impl Restore {
     fn compare(&mut self, pointer: String, current: Option<&Value>, original: Option<&Value>) {
         if current == original {
@@ -372,6 +400,9 @@ impl Engine<'_> {
         let batch = self.prepare(action, expires)?;
         let mut previews = vec![];
         let mut restores = vec![];
+        let rollback_store = matches!(batch.plan.body.action, Action::Rollback(_))
+            .then(|| Store::open(self.data))
+            .transpose()?;
         for ((target, before), after) in batch
             .plan
             .body
@@ -380,15 +411,21 @@ impl Engine<'_> {
             .zip(batch.originals)
             .zip(batch.outputs)
         {
-            if matches!(batch.plan.body.action, Action::Rollback(_)) {
+            if let Some(store) = &rollback_store {
+                let current = before.as_deref().map(config::parse).transpose()?;
+                let original = after.as_deref().map(config::parse).transpose()?;
                 let mut restore = Restore {
+                    may_start_agents: enables_start(
+                        store,
+                        &target.board,
+                        current.as_ref(),
+                        original.as_ref(),
+                    )?,
                     board: target.board.clone(),
                     current_hash: target.before.as_ref().map(|s| s.hash.clone()),
                     original_hash: target.after.clone(),
                     changes: vec![],
                 };
-                let current = before.as_deref().map(config::parse).transpose()?;
-                let original = after.as_deref().map(config::parse).transpose()?;
                 restore.compare(String::new(), current.as_ref(), original.as_ref());
                 restores.push(restore);
             } else {
@@ -396,6 +433,10 @@ impl Engine<'_> {
                     serde_json::from_value(target.preview.clone()).map_err(|_| Error::Invalid)?,
                 );
             }
+        }
+        if rollback_store.is_some() {
+            // Defaults used for the launch warning must still match the signed sources.
+            batch.plan.body.validate_sources()?;
         }
         Ok(Review {
             plan: batch.plan,

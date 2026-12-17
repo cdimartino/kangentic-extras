@@ -12,11 +12,25 @@ use kextra_core::{
 use model::{Draft, Next, Page, Step};
 use serde_json::{Value, json};
 use std::{
-    io::{self, IsTerminal},
+    io::{self, IsTerminal, Write},
     path::{Path, PathBuf},
 };
 
+#[cfg(test)]
+trait TestTransactions {
+    fn preview(
+        &self,
+        store: &Store,
+        request: &mut kextra_core::preview::Request,
+    ) -> Result<Vec<kextra_core::preview::Preview>>;
+    fn review(&self, action: tx::Action, expires: u64) -> Result<tx::Review>;
+    fn apply(&self, receipt: &tx::Receipt) -> Result<tx::Report>;
+    fn verify(&self, run: &str) -> Result<tx::Report>;
+}
+
 struct Wizard<'a> {
+    #[cfg(test)]
+    transactions: Option<&'a dyn TestTransactions>,
     data: &'a Path,
     state: Option<&'a Path>,
     path: Option<PathBuf>,
@@ -45,6 +59,8 @@ impl<'a> Wizard<'a> {
             .unwrap_or_default();
         config.validate()?;
         Ok(Self {
+            #[cfg(test)]
+            transactions: None,
             data,
             state,
             path,
@@ -104,13 +120,37 @@ impl<'a> Wizard<'a> {
         self.report = Some(r);
     }
     fn preview(&mut self, action: tx::Action) -> Result<()> {
-        let screen = review::prepare(self.data, self.state, &self.store, action)?;
+        let screen = review::prepare(self, action)?;
         self.page = Page::new(Step::Preview, "Preview");
         self.lines = screen.lines;
         self.plan = screen.plan;
         self.manual_scroll = false;
         self.scroll = 0;
         Ok(())
+    }
+    fn preview_reports(
+        &self,
+        request: &mut kextra_core::preview::Request,
+    ) -> Result<Vec<kextra_core::preview::Preview>> {
+        #[cfg(test)]
+        if let Some(engine) = self.transactions {
+            return engine.preview(&self.store, request);
+        }
+        kextra_core::preview::preview(&self.store, request)
+    }
+    fn apply(&self, receipt: &tx::Receipt) -> Result<tx::Report> {
+        #[cfg(test)]
+        if let Some(engine) = self.transactions {
+            return engine.apply(receipt);
+        }
+        tx::apply(self.data, self.state()?, receipt)
+    }
+    fn verify(&self, id: &str) -> Result<tx::Report> {
+        #[cfg(test)]
+        if let Some(engine) = self.transactions {
+            return engine.verify(id);
+        }
+        tx::verify(self.data, self.state()?, id)
     }
     fn submit(&mut self) -> Result<bool> {
         let input = &self.page.input;
@@ -147,7 +187,7 @@ impl<'a> Wizard<'a> {
                     return Ok(false);
                 }
                 let receipt = self.receipt.take().ok_or(Error::Approval)?;
-                let r = tx::apply(self.data, self.state()?, &receipt)?;
+                let r = self.apply(&receipt)?;
                 self.report(r);
             }
             Step::Preview | Step::Report => return Ok(false),
@@ -158,7 +198,7 @@ impl<'a> Wizard<'a> {
                 match next {
                     Next::Page(p) => self.page = p,
                     Next::Verify(id) => {
-                        self.report(tx::verify(self.data, self.state()?, &id)?);
+                        self.report(self.verify(&id)?);
                         return Ok(true);
                     }
                     Next::Preview(a) => self.preview(a)?,
@@ -237,7 +277,7 @@ impl<'a> Wizard<'a> {
                     .run_id()
                     .to_string();
                 match code {
-                    Key::Char('v') => self.report(tx::verify(self.data, self.state()?, &id)?),
+                    Key::Char('v') => self.report(self.verify(&id)?),
                     Key::Char('u') => self.preview(tx::Action::Rollback(id))?,
                     _ => self.preview(tx::Action::RemoveLayer(id))?,
                 }
@@ -272,16 +312,34 @@ pub fn run(data: &Path, path: Option<PathBuf>, state: Option<&Path>) -> Result<V
         return Err(Error::Terminal);
     }
     let mut wizard = Wizard::new(data, path, state)?;
-    terminal::run(&mut wizard)?;
-    if let Some(r) = wizard.report {
-        println!(
-            "{}",
-            serde_json::to_string_pretty(&r).map_err(|_| Error::Invalid)?
-        );
-        return Ok(json!({"failed":r.failed()}));
-    }
-    Ok(Value::Null)
+    let result = terminal::run(&mut wizard);
+    finish(result, wizard.report.as_ref(), io::stdout(), io::stderr())
 }
 
-#[cfg(test)]
-mod tests;
+fn finish(
+    result: Result<()>,
+    report: Option<&tx::Report>,
+    mut output: impl Write,
+    mut diagnostic: impl Write,
+) -> Result<Value> {
+    let Some(report) = report else {
+        return result.map(|()| Value::Null);
+    };
+    let body = serde_json::to_string_pretty(report).map_err(|_| Error::Invalid)?;
+    if result.is_err()
+        || writeln!(output, "{body}")
+            .and_then(|()| output.flush())
+            .is_err()
+    {
+        writeln!(
+            diagnostic,
+            "Verify run {} before retrying or undoing.\n{body}",
+            report.run_id()
+        )
+        .and_then(|()| diagnostic.flush())
+        .map_err(|_| Error::Terminal)?;
+        result?;
+        return Err(Error::Terminal);
+    }
+    Ok(json!({"failed":report.failed()}))
+}

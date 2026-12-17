@@ -1,6 +1,12 @@
 mod preview;
 mod transaction;
+#[cfg(not(test))]
 mod wizard;
+#[cfg(test)]
+mod wizard {
+    include!("wizard/mod.rs");
+    mod tests;
+}
 use clap::{CommandFactory, Parser, Subcommand};
 use kextra_core::{Board, Error, Result, Store, data_dir, diff};
 use serde_json::{Value, json};
@@ -216,7 +222,8 @@ fn main() -> ExitCode {
         }
         Err(err) => {
             if !machine {
-                eprintln!("{}", clean(&err.to_string()));
+                use std::io::Write;
+                let _ = writeln!(std::io::stderr(), "{}", clean(&err.to_string()));
             }
             (json!({"error":err}), err.status())
         }

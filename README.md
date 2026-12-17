@@ -233,6 +233,10 @@ Read the run ID and persisted and effective results. Use **v** to verify,
 its own plan, signature and confirmation. You can also reopen the wizard
 and enter a run ID. On partial failure, preserve the run and verify before
 recovery. An unknown effective result means the running app is unverified.
+If the terminal fails after a write, check standard error for the run ID
+and results. Verify that run before retrying. Undo can restart agents,
+including when removing a local override exposes an enabled board default.
+Check the launch warning before requesting approval.
 
 ## Preview private profiles in Rust
 
