@@ -382,6 +382,7 @@ fn review_testing_and_publication() {
             l,
             Delivery {
                 guide_open: false,
+                receipt: None,
                 ..d
             }
         ),
@@ -533,4 +534,38 @@ fn exact_merge_only() {
         ),
         Release(_)
     ));
+}
+
+#[test]
+fn closing_the_guide_must_not_drop_feedback_or_reopen_a_dismissal() {
+    let event = live(Stage::PrReview);
+    for (decision, expected) in [
+        (
+            Decision::Approve,
+            Action::OpenPrivateGuide(passing().guide.unwrap()),
+        ),
+        (Decision::Changes, Action::FixPrivately),
+        (Decision::Dismiss, Action::Hold),
+        (Decision::Timeout, Action::Hold),
+    ] {
+        let d = Delivery {
+            guide_open: false,
+            receipt: Some(Receipt {
+                decision,
+                ..approval(PR)
+            }),
+            ..passing()
+        };
+        assert_eq!(delivery(event, d), expected);
+    }
+}
+
+#[test]
+fn only_current_independent_findings_can_return_work() {
+    let mut d = passing();
+    let event = live(Stage::CodeReview);
+    d.evidence.review.as_mut().unwrap().passed = false;
+    assert_eq!(delivery(event, d), Action::FixPrivately);
+    d.evidence.review.as_mut().unwrap().fresh = false;
+    assert_eq!(delivery(event, d), Action::Hold);
 }

@@ -97,6 +97,32 @@ pub(crate) fn optional(path: &Path) -> Result<Value> {
     }
 }
 
+// Derived struct deserializers also accept positional arrays. Private
+// configuration requires named objects and distinguishes omission from null.
+fn objects<'de, D: Deserializer<'de>, T: DeserializeOwned>(
+    d: D,
+) -> std::result::Result<BTreeMap<String, T>, D::Error> {
+    BTreeMap::<String, serde_json::Map<String, Value>>::deserialize(d)?
+        .into_iter()
+        .map(|(name, fields)| {
+            serde_json::from_value(Value::Object(fields))
+                .map(|item| (name, item))
+                .map_err(de::Error::custom)
+        })
+        .collect()
+}
+
+fn profile<'de, D: Deserializer<'de>>(d: D) -> std::result::Result<Option<String>, D::Error> {
+    String::deserialize(d).map(Some)
+}
+
+fn inventory<'de, D: Deserializer<'de>>(d: D) -> std::result::Result<Option<Inventory>, D::Error> {
+    let fields = serde_json::Map::deserialize(d)?;
+    serde_json::from_value(Value::Object(fields))
+        .map(Some)
+        .map_err(de::Error::custom)
+}
+
 pub type Fields = BTreeMap<String, Value>;
 pub type Rules = BTreeMap<String, Fields>;
 pub type Groups = BTreeMap<String, BTreeMap<String, String>>;
@@ -109,9 +135,11 @@ pub struct Profile {
 #[derive(Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Destination {
+    #[serde(deserialize_with = "profile")]
     pub profile: Option<String>,
     pub exceptions: Rules,
     pub aliases: BTreeMap<String, Vec<String>>,
+    #[serde(deserialize_with = "inventory")]
     pub inventory: Option<Inventory>,
 }
 /// External adapter evidence, never inferred from the existence of a prompt.
@@ -130,9 +158,9 @@ pub struct Inventory {
 #[serde(deny_unknown_fields)]
 pub struct Config {
     pub version: u32,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "objects")]
     pub profiles: BTreeMap<String, Profile>,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "objects")]
     pub boards: BTreeMap<String, Destination>,
     #[serde(default)]
     pub groups: Groups,
@@ -187,6 +215,14 @@ impl Config {
         if self.version != 1 {
             return Err(Error::Schema);
         }
+        if self
+            .groups
+            .values()
+            .flat_map(|g| g.values())
+            .any(String::is_empty)
+        {
+            return Err(Error::Invalid);
+        }
         for name in self.profiles.keys() {
             if name.is_empty()
                 || !name
@@ -200,6 +236,16 @@ impl Config {
             self.order(name)?;
         }
         for dest in self.boards.values() {
+            if dest.aliases.values().flatten().any(String::is_empty)
+                || dest.inventory.as_ref().is_some_and(|i| {
+                    [&i.board_id, &i.account, &i.repository, &i.branch]
+                        .into_iter()
+                        .chain(&i.capabilities)
+                        .any(String::is_empty)
+                })
+            {
+                return Err(Error::Invalid);
+            }
             if let Some(name) = &dest.profile {
                 self.order(name)?;
             }

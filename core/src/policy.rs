@@ -273,7 +273,7 @@ impl Evidence<'_> {
             && w.tested
             && w.committed
     }
-    fn reviewed(self) -> bool {
+    fn review_result(self, passed: bool) -> bool {
         self.implemented()
             && self.review.is_some_and(|r| {
                 r.revision == self.current
@@ -281,11 +281,11 @@ impl Evidence<'_> {
                     && r.isolated
                     && r.fresh
                     && r.full_branch
-                    && r.passed
+                    && r.passed == passed
             })
     }
     fn tested(self) -> bool {
-        self.reviewed()
+        self.review_result(true)
             && self.tests.is_some_and(|t| {
                 t.revision == self.current
                     && t.format
@@ -372,13 +372,8 @@ pub fn delivery<'a>(live: Live, d: Delivery<'a>) -> Action<'a> {
     }
     match live.stage {
         Stage::Executing if e.implemented() => return Advance(Stage::CodeReview),
-        Stage::CodeReview if e.reviewed() => return Advance(Stage::Testing),
-        Stage::CodeReview
-            if e.review
-                .is_some_and(|r| r.revision == e.current && !r.passed) =>
-        {
-            return FixPrivately;
-        }
+        Stage::CodeReview if e.review_result(true) => return Advance(Stage::Testing),
+        Stage::CodeReview if e.review_result(false) => return FixPrivately,
         Stage::Testing if e.tested() => return Advance(Stage::PrReview),
         Stage::PrReview | Stage::Merge if e.tested() && d.destination_verified => (),
         _ => return Hold,
@@ -447,7 +442,12 @@ pub fn delivery<'a>(live: Live, d: Delivery<'a>) -> Action<'a> {
         {
             return Hold;
         }
-        if review && !d.guide_open {
+        // Closing the guide can coincide with delivery of private feedback.
+        // Never treat a closed guide as evidence for advancing to Merge.
+        if review
+            && !d.guide_open
+            && (d.receipt.is_none() || live.decision(pr, d.receipt) == Some(Decision::Approve))
+        {
             return OpenPrivateGuide(g);
         }
     }

@@ -8,6 +8,7 @@ use serde::Serialize;
 use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, BTreeSet},
+    os::unix::fs::MetadataExt,
     path::PathBuf,
 };
 
@@ -171,6 +172,7 @@ pub fn remove_layer(applied: &Preview, observed: &Preview) -> Result<Vec<Change>
     for edit in applied
         .changes
         .iter()
+        .chain(&applied.matched)
         .filter(|c| c.source == workflow::LAYER)
     {
         let now = crate::exact(
@@ -185,6 +187,10 @@ pub fn remove_layer(applied: &Preview, observed: &Preview) -> Result<Vec<Change>
             || now.base_value != edit.base_value
         {
             return Err(Error::Conflict);
+        }
+        if edit.current == edit.proposed {
+            // Validate pre-existing layer values without claiming ownership.
+            continue;
         }
         let previous = edit
             .base_value
@@ -258,7 +264,7 @@ pub fn preview(store: &Store, request: &Request) -> Result<Vec<Preview>> {
     if names.is_empty() {
         return Err(Error::Missing);
     }
-    let mut paths = BTreeSet::new();
+
     let mut reports = vec![];
     let mut template = None;
     if let Operation::Configure(options) = &request.operation {
@@ -266,7 +272,7 @@ pub fn preview(store: &Store, request: &Request) -> Result<Vec<Preview>> {
         if let Some(name) = &options.template {
             let source = store.inspect(name)?;
             source.settings()?;
-            paths.insert(folder(&source)?);
+            folder(&source)?;
             template = Some(source);
         }
     }
@@ -286,7 +292,19 @@ pub fn preview(store: &Store, request: &Request) -> Result<Vec<Preview>> {
             store.inspect(&name)?
         };
         let dir = folder(&board)?;
-        if !paths.insert(dir.clone()) {
+        // A shared local file also affects registrations outside the selection.
+        let target = dir.metadata().map_err(|_| Error::Invalid)?;
+        if template
+            .as_ref()
+            .is_some_and(|t| t.project.id == board.project.id)
+            || store.projects().iter().any(|other| {
+                other.id != board.project.id
+                    && other
+                        .local_folder
+                        .metadata()
+                        .is_ok_and(|m| (m.dev(), m.ino()) == (target.dev(), target.ino()))
+            })
+        {
             return Err(Error::Conflict);
         }
         let local = config::optional(&dir.join("kangentic.local.json"))?;
@@ -449,6 +467,8 @@ mod tests {
                 assert!(wait.delete);
                 assert!(undo.iter().all(|c| c.delete));
             }
+            let repeated = workflow_preview(&dest, base);
+            assert!(remove_layer(&repeated, &observed).unwrap().is_empty());
             observed.board_id = "another".into();
             assert!(remove_layer(&first, &observed).is_err());
             dest.inventory
@@ -458,7 +478,9 @@ mod tests {
                 .get_mut("1")
                 .unwrap()
                 .insert("wait".into(), json!("manual"));
-            assert!(remove_layer(&first, &workflow_preview(&dest, base)).is_err());
+            let drift = workflow_preview(&dest, base);
+            assert!(remove_layer(&first, &drift).is_err());
+            assert!(remove_layer(&repeated, &drift).is_err());
         }
     }
 }

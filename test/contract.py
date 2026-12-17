@@ -230,6 +230,18 @@ class Contract(unittest.TestCase):
         path.symlink_to(self.config({}))
         self.response(*args, status=5)
 
+    def test_unselected_board_shares_destination(self):
+        self.sql(self.index, "UPDATE projects SET path=(SELECT path FROM projects WHERE id='p0') WHERE id='p1'")
+        self.response("prompts", "--board", "Sample API", status=5)
+
+    def test_schema_rejects_positional_profiles_and_null_selections(self):
+        for extra in [{"profiles": {"sample": [[], {}]}},
+                      {"boards": {"Sample API": {"profile": None}}},
+                      {"boards": {"Sample API": {"inventory": None}}},
+                      {"groups": {"example": {"Sample API": ""}}}]:
+            cfg = self.config(dict(version=1, **extra))
+            self.response("configure", "--all", "--config", cfg, status=5)
+
     def test_inheritance(self):
         cfg = {"version": 1, "profiles": {
             "base": {"columns": {"Review": {"maxAgents": 8}}},
@@ -264,7 +276,10 @@ class Contract(unittest.TestCase):
         self.assertIn("Add " + prompt["name"], self.invoke(self.ruby, ROOT / "bin/kextra", *args))
         self.local({"prompts": [dict(prompt, extra="unused.invalid")]})
         self.assertFalse(self.preview(*args)["changes"])
-        old = dict(prompt, message="old")
+        title, body = (ROOT / "prompts/board-health.md").read_text().split("\n", 1)
+        self.assertEqual(prompt["name"], title.removeprefix("# ").strip())
+        self.assertEqual(prompt["message"], body.strip())
+        old = dict(prompt, message=body.strip().rsplit("\n", 1)[0])
         self.local({"prompts": [old]})
         self.assertEqual(self.preview(*args)["changes"][0]["current"], old)
         for entries, code in [([old, old], 3), ([dict(old, starter=True)], 5),
@@ -348,6 +363,14 @@ class Contract(unittest.TestCase):
         inv["capabilities"] = report["prerequisites"]
         self.config(cfg)
         self.assertFalse(self.preview(*args, status=6)["changes"])
+        rows["first"]["turnEnd"] = "unused.invalid"
+        rows["last"]["handoff"] = "unused.invalid"
+        rows["p"]["agent"] = "other"
+        self.config(cfg)
+        layer = self.preview(*base, *opts, "--layer", "with-plannotator-approvals", status=6)
+        for reason in ["review endpoint To Do turnEnd", "review endpoint Done handoff",
+                       "Verify Codex Planning agent"]:
+            self.assertIn(reason, layer["blockers"])
         rows["t"].update(wait="native", next="m")
         inv["locked"] = True
         dest["exceptions"] = {"Merge": {"maxAgents": 2}}

@@ -240,6 +240,21 @@ pub fn compose(
                 .blockers
                 .insert(format!("unexpected route {stage}"));
         }
+        if matches!(idx, 0 | 7) {
+            // Endpoint automation can bypass the reviewed route. Keep it
+            // intact and surface it for inspection without echoing its text.
+            for field in SURFACES {
+                if row
+                    .get(field)
+                    .and_then(Value::as_str)
+                    .is_some_and(|s| !s.trim().is_empty())
+                {
+                    plan.report
+                        .blockers
+                        .insert(format!("review endpoint {stage} {field}"));
+                }
+            }
+        }
         if idx == 7 {
             continue;
         }
@@ -265,6 +280,11 @@ pub fn compose(
             plan.propose(id, "model", row.get("model"), json!(p.model), ASTRA);
         }
         if stage == "Planning" {
+            if base.is_none() && row.get("agent") != Some(&json!("codex")) {
+                plan.report
+                    .blockers
+                    .insert("Verify Codex Planning agent".into());
+            }
             plan.propose(id, "mode", row.get("mode"), json!("plan"), source);
             if row.get("permissions") != Some(&json!("read-only")) {
                 plan.report
