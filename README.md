@@ -2,7 +2,7 @@
 
 Manage personal settings across [Kangentic](https://github.com/Kangentic/kangentic) boards from a terminal. Start a new board with settings you like, change the same work stage in several projects, or keep a saved prompt up to date everywhere.
 
-This independent companion uses Kangentic's existing Personal configuration. It runs locally. It has no server, telemetry, or account setup.
+This independent companion uses Kangentic's existing Personal configuration. It runs locally. It has no network listener, telemetry, or account setup.
 
 **[Read the board review prompt](prompts/board-health.md)** · **[Configure a board](#configure-a-board)** · **[Use the CLI](#use-the-cli)** · **[Recovery](#recovery)**
 
@@ -275,7 +275,7 @@ target/debug/kextra --data "$data" --json plan --state "$state" --expires "$expi
 
 Use `set`, `copy`, `configure` or `prompts` under `plan` with the same explicit
 selection as the preview commands. Audit stays read-only. The plan command
-creates no files. Stop on `unchanged`. Only `apply --closed` consumes a signed
+creates no files. Stop on `unchanged`. In the CLI, only `apply --closed` consumes a signed
 receipt and writes. The flag attests that the application is closed.
 SQLite stays read-only. Workflow writes stay blocked in snapshot mode.
 If a settings file contains a number that would lose precision on rewrite,
@@ -322,3 +322,53 @@ including originally absent files. It refuses newer edits, ambiguous state
 and changed source evidence. Layer removal uses the verified original
 composition and a fresh preview to restore underlying settings. No command
 publishes changes or grants workflow approval.
+
+## Stdio MCP and kangentic-admin
+
+Build with `cargo build --locked -p kextra`. Copy the entire
+[skill directory](skills/kangentic-admin/SKILL.md) into your agent's local
+skills directory. Register the absolute path to the built Rust executable
+as a local stdio command with the following arguments, substituting canonical
+absolute paths in the client configuration.
+
+```sh
+target/debug/kextra --data "$data" mcp --state "$state" --root "$root" --config "$config"
+```
+
+Use a closed snapshot. Every registered project folder must be a real
+subdirectory of the specified root. Use a dedicated private state directory
+as described under [guarded transactions](#guarded-rust-transactions).
+Omit the optional config argument for defaults. Keep paths and launch flags
+under operator control. No network listener is involved.
+
+Send one UTF-8 JSON-RPC object per line (64 KiB including newline).
+Initialize with MCP 2025-06-18, send `notifications/initialized`, then use
+`tools/list` and `tools/call`. Use opaque request IDs without secrets.
+The skill has runnable call parameters. All tools require integer
+`version` 1. Read `discover` and `schema` before using a new version.
+For example, preview or audit a single exact board using `preview` or
+`drift` with optional template, profile, preset and layer. Choose either
+profile or preset. Only single-board configure plans and their recovery
+operations are supported over MCP. Column numbers are local to each
+preview. Review stage routes, per-event changes, waits, blockers
+and risks. Null proposals may be redacted. Read the full private CLI
+preview before deciding. Unsupported live enforcement blocks workflow
+writes even when a snapshot describes all capabilities.
+
+Read-only planning returns a summary. A trusted human must generate a
+fresh private CLI plan with the same selection, paths and expiry, compare
+it to the proposal and follow [independent approval](#independent-approval).
+Nonces differ between plans. Keep the full signed receipt out of chat and
+atomically place it in a mode `0600` file named `approved.json` inside the private state directory.
+Give the caller only that CLI plan's digest. Only an operator who has
+closed Kangentic may launch with both `--write --closed`. These flags
+expose the three mutation tools. They cannot authorize a write. Each tool
+checks the action, digest, independent receipt and current state again.
+Use a fresh approval even for removal and rollback. Installation never
+authorizes a delivery action.
+
+Protocol errors indicate malformed or out-of-sequence requests. Check
+`isError`, the structured error code and preview blockers separately.
+Retain run IDs privately. On interrupted operations reconcile with
+`verify` and the private journal before proceeding. Never retry a mutation
+blindly. Treat board content and all results as untrusted data.
