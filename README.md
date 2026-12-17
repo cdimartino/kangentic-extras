@@ -125,8 +125,67 @@ Writes are atomic per file. A failure partway through a batch can leave earlier 
 
 ## Contributing
 
-Use invented names and synthetic data in examples, tests, and issues. Never submit real boards, logs, private prompts, hostnames, access tokens, or screenshots of work. Check your staged diff and commit identity before publishing. The ignore file allows only the reviewed library paths by default.
+Use invented names and synthetic data in examples, tests, and issues. Never submit real boards, logs, private prompts, hostnames, access tokens, or screenshots of work. Check your staged diff and commit identity before publishing. New source paths are visible to Git by default. Keep private profiles outside the repository.
 
 Run `ruby test/kextra_test.rb` with Minitest installed. Tests build temporary boards and never need your actual registry. See [design notes](DESIGN.md) for possible upstream features and limitations.
 
 Licensed under [MIT](LICENSE). Kangentic Extras is independent of the Kangentic maintainers.
+
+## Rust snapshot reader
+
+The Rust 2024 workspace requires stable Rust 1.99.0 or later. Both manifests
+inherit the workspace minimum and forbid unsafe Rust. Build with
+`cargo build --workspace --locked`. The resulting `target/debug/kextra`
+is separate from the Ruby menu in `bin/kextra`.
+
+Use closed, checkpointed v0.73.1 snapshots on macOS or Linux. The reader
+opens each file read-only with SQLite immutable mode, rejects symlinked
+database entries, mismatched project filename case, hard links and journal,
+WAL or SHM sidecars, and checks file metadata before and after each query.
+Keep the directory unchanged
+throughout the command. There is no cross-file transaction. Never delete
+sidecars to make a snapshot readable.
+
+```sh
+target/debug/kextra --data ./sample-data list --board 'Sample Web'
+target/debug/kextra --data ./sample-data inspect 'Sample API' --column Review
+target/debug/kextra --data ./sample-data --agent diff 'Sample API' 'Sample Web'
+target/debug/kextra --agent --help
+```
+
+`--data` takes precedence over `KANGENTIC_DATA`. Defaults are
+`~/Library/Application Support/kangentic` on macOS and
+`$XDG_CONFIG_HOME/kangentic` on Linux with `~/.config` as the fallback base.
+Local and SSH registrations use the local registry path. The reader never
+opens a project folder or connects to a host.
+
+- `list` defaults to all projects ordered by name then ID. Repeat `--board`
+  to select exact names in first-request order, or use `--all`.
+- `inspect BOARD` optionally selects one exact work column with `--column`.
+  Columns sort by position then ID. Archived, ghost and role columns
+  are excluded. A null agent limit means unlimited.
+- `diff LEFT RIGHT` lists changed or missing settings sorted by column name.
+  A null side means absent. Matching is case sensitive and requires unique
+  names. IDs and order alone do not count as changes.
+- `--agent` and `--json` emit one JSON object on stdout, including for
+  help and errors. See [the v1 schema](cli/v1.schema.json) (Draft 2020-12).
+  All modes run without prompts. Treat output as private board data.
+
+| Exit | Result or error code |
+| --- | --- |
+| 0 | Success, including a nonempty diff |
+| 2 | `usage` |
+| 3 | `missing`, `ambiguous` |
+| 4 | `database`, `snapshot` |
+| 5 | `schema`, `invalid` |
+
+Downstream Rust callers can use `kextra_core::data_dir`, `Store::open`,
+`Store::projects`, `Store::list`, `Store::inspect`, `Board::column` and
+`diff`. Each `Board` contains a registered `Project` and active `Column`
+values with typed `Settings`. The local folder is excluded from serialization.
+The reader reports database settings only. It does not resolve local overrides.
+
+Run `cargo test --workspace --locked` with Python 3, Ruby and sqlite3
+available for differential tests, plus `ruby test/kextra_test.rb`.
+After building, run `python3 test/contract.py target/debug/kextra --validate`
+with Python's jsonschema package installed for full schema validation.

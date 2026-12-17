@@ -1,0 +1,91 @@
+{
+  "title": "kextra v1 response",
+  "type": "object",
+  "required": ["version"],
+  "minProperties": 2,
+  "maxProperties": 2,
+  "additionalProperties": false,
+  "properties": {
+    "version": {"const": 1},
+    "error": {"enum": ["usage", "missing", "ambiguous", "database", "snapshot", "schema", "invalid"]},
+    "list": {"type": "array", "items": {"$ref": "#/$defs/board"}},
+    "inspect": {"$ref": "#/$defs/board"},
+    "diff": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["name", "left", "right"],
+        "additionalProperties": false,
+        "properties": {
+          "name": {"$ref": "#/$defs/text"},
+          "left": {"$ref": "#/$defs/side"},
+          "right": {"$ref": "#/$defs/side"}
+        }
+      }
+    },
+    "help": {
+      "type": "object",
+      "required": ["commands", "options"],
+      "additionalProperties": false,
+      "properties": {
+        "commands": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["name", "arguments"],
+            "additionalProperties": false,
+            "properties": {
+              "name": {"enum": ["list", "inspect", "diff"]},
+              "arguments": {"$ref": "#/$defs/strings"}
+            }
+          }
+        },
+        "options": {"$ref": "#/$defs/strings"}
+      }
+    }
+  },
+  "$defs": {
+    "text": {"type": "string", "minLength": 1},
+    "strings": {"type": "array", "items": {"$ref": "#/$defs/text"}},
+    "board": {
+      "type": "object",
+      "required": ["project", "columns"],
+      "additionalProperties": false,
+      "properties": {
+        "project": {
+          "type": "object",
+          "required": ["id", "name"],
+          "additionalProperties": false,
+          "properties": {
+            "id": {"type": "string", "pattern": "^[A-Za-z0-9_-]+$"},
+            "name": {"$ref": "#/$defs/text"}
+          }
+        },
+        "columns": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["id", "name", "settings"],
+            "additionalProperties": false,
+            "properties": {
+              "id": {"$ref": "#/$defs/text"},
+              "name": {"$ref": "#/$defs/text"},
+              "settings": {"$ref": "#/$defs/settings"}
+            }
+          }
+        }
+      }
+    },
+    "side": {"anyOf": [{"type": "null"}, {"$ref": "#/$defs/settings"}]},
+    "settings": {
+      "type": "object",
+      "required": ["autoSpawn", "handoffContext", "maxAgents"],
+      "additionalProperties": false,
+      "properties": {
+        "autoSpawn": {"type": "boolean"},
+        "handoffContext": {"type": "boolean"},
+        "maxAgents": {"type": ["integer", "null"], "minimum": 1}
+      }
+    }
+  }
+}

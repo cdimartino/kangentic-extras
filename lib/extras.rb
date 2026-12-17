@@ -20,7 +20,8 @@ module Extras
   end
 
   def self.parse(text)
-    obj = JSON.parse(text, object_class: UniqueKeys)
+    # Newer JSON parsers can populate Hash subclasses without calling []=.
+    obj = JSON.parse(text, object_class: UniqueKeys, allow_duplicate_key: false)
     raise 'Expected a JSON object' unless obj.is_a?(Hash)
     # Convert back to ordinary hashes so edits can replace existing keys.
     JSON.parse(JSON.generate(obj))
