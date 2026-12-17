@@ -1,3 +1,4 @@
+mod preview;
 use clap::{CommandFactory, Parser, Subcommand};
 use kextra_core::{Board, Error, Result, Store, data_dir, diff};
 use serde_json::{Value, json};
@@ -36,6 +37,21 @@ enum Action {
     },
     /// Compare settings by exact work column name
     Diff { left: String, right: String },
+    /// Preview profiles, exceptions and opt-in layers
+    #[command(name = "configure")]
+    ConfigureBoard(preview::Options),
+    /// Check drift and policy without applying changes
+    Audit(preview::Options),
+    /// Preview exact work-column template defaults
+    Copy {
+        source: String,
+        #[command(flatten)]
+        targets: preview::Targets,
+    },
+    /// Preview explicit settings
+    Set(preview::Settings),
+    /// Preview Board Health prompt distribution
+    Prompts(preview::Targets),
 }
 
 fn render(board: &Board) {
@@ -89,6 +105,7 @@ fn run(cli: Cli, machine: bool) -> Result<Value> {
             }
             json!({"diff":changes})
         }
+        action => preview::run(&store, action, machine)?,
     })
 }
 
@@ -128,7 +145,16 @@ fn main() -> ExitCode {
         Err(_) => Err(Error::Usage),
     };
     let (mut response, status) = match result {
-        Ok(data) => (data, 0),
+        Ok(data) => {
+            let blocked = data
+                .get("preview")
+                .and_then(Value::as_array)
+                .is_some_and(|rows| {
+                    rows.iter()
+                        .any(|r| r["blockers"].as_array().is_some_and(|a| !a.is_empty()))
+                });
+            (data, if blocked { 6 } else { 0 })
+        }
         Err(err) => {
             if !machine {
                 eprintln!("{err}");

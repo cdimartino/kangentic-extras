@@ -48,7 +48,7 @@ class Contract(unittest.TestCase):
     def snapshot(self):
         return {p: (p.lstat().st_mtime_ns, p.lstat().st_ctime_ns,
                     p.read_bytes() if p.is_file() and not p.is_symlink() else None)
-                for p in [self.data, *self.data.rglob("*")]}
+                for p in [self.home, *self.home.rglob("*")]}
 
     def invoke(self, *args, status=0):
         before = self.snapshot()
@@ -92,7 +92,7 @@ class Contract(unittest.TestCase):
 
     def test_help_selection_and_paths(self):
         help_data = self.response("--help")["help"]
-        self.assertEqual([c["name"] for c in help_data["commands"]], ["list", "inspect", "diff"])
+        self.assertEqual([c["name"] for c in help_data["commands"]], ["list", "inspect", "diff", "configure", "audit", "copy", "set", "prompts"])
         self.assertIn("--data", help_data["options"])
         self.assertEqual(self.response("list", "--bad", status=2)["error"], "usage")
         self.assertEqual(self.response("list", "--all", "--board", "Sample API",
@@ -171,6 +171,209 @@ class Contract(unittest.TestCase):
         self.assertEqual(self.response("list", status=4)["error"], "database")
         self.board.symlink_to(moved)
         self.assertEqual(self.response("list", status=5)["error"], "invalid")
+
+
+    def local(self, value):
+        path = self.home / "Sample API/kangentic.local.json"
+        path.write_text(json.dumps(value))
+        return path
+
+    def config(self, value):
+        path = self.home / "private.json"
+        path.write_text(json.dumps(value))
+        return path
+
+    def preview(self, *args, status=0):
+        return self.response(*args, status=status)["preview"][0]
+
+    def test_copy_and_settings(self):
+        args = ("copy", "Sample Web", "--board", "Sample API")
+        self.local({"columns": [{"id": "work0", "maxAgents": None, "extra": "unused.invalid"}]})
+        report = self.preview(*args)
+        self.assertEqual(report["skipped"], ["In progress"])
+        self.assertTrue(report["risks"])
+        changes = report["changes"]
+        self.assertEqual([c["target"] for c in changes], ["work0"] * 3)
+        self.assertEqual([c["field"] for c in changes], ["autoSpawn", "handoffContext", "maxAgents"])
+        self.assertEqual([c["proposed"] for c in changes], [True, True, 2])
+        self.assertIsNone(changes[-1]["current"])
+        ruby = self.invoke(self.ruby, "-r" + str(ROOT / "lib/extras"), "-e",
+                           "a,b=Extras.boards(ENV.fetch('KANGENTIC_DATA'));"
+                           "e=Extras::Edit.new(a);e.copy(b);Extras.finish([e])")
+        for phrase in ["Skip Sample API / In progress", "autoSpawn: off -> on",
+                       "handoffContext: off -> on", "maxAgents: unlimited -> 2"]:
+            self.assertIn(phrase, ruby)
+        direct = ("set", "--map", ROOT / "examples/board-groups.example.json",
+                  "--group", "delivery", "--set", "maxAgents=3")
+        self.assertEqual([r["changes"][0]["target"] for r in self.response(*direct)["preview"]],
+                         ["other0", "other1"])
+        self.assertIn("Executing / maxAgents: unlimited -> 3",
+                      self.invoke(self.ruby, ROOT / "bin/kextra", *direct))
+        self.response("copy", "Sample API", "--board", "Sample API", status=5)
+        self.response("set", "--board", "Sample API", "--column", "review",
+                      "--set", "maxAgents=1", status=3)
+        self.response(*direct, "--column", "Review", status=2)
+        self.response(*direct, "--set", "maxAgents=2", status=5)
+        self.response("copy", "Sample Web", "--board", "Absent", status=3)
+        self.sql(self.board, "UPDATE swimlanes SET name='review' WHERE id='work0'")
+        self.assertFalse(self.preview(*args)["changes"])
+        self.sql(self.board, "UPDATE swimlanes SET name='review' WHERE id='other0'")
+        self.response(*args, status=3)
+
+    def test_local_guard(self):
+        args = ("configure", "--all")
+        path = self.local({"columns": [{"id": "a"}, {"id": "a"}]})
+        self.response(*args, status=3)
+        path.write_text('{"other":[{"secret":"unused.invalid","secret":0}]}')
+        self.assertEqual(self.response(*args, status=5)["error"], "duplicate")
+        path.unlink()
+        path.symlink_to(self.config({}))
+        self.response(*args, status=5)
+
+    def test_inheritance(self):
+        cfg = {"version": 1, "profiles": {
+            "base": {"columns": {"Review": {"maxAgents": 8}}},
+            "later": {"columns": {"Review": {"maxAgents": 4}}},
+            "custom": {"parents": ["base", "later"], "columns": {"Review": {"maxAgents": 5}}}},
+            "boards": {"Sample API": {"profile": "custom", "exceptions": {"Review": {"maxAgents": 7}}}},
+            "groups": {"example": {"Sample API": "Review"}},
+            "policy": {"Review": {"maxAgents": 6}}}
+        args = ("audit", "--group", "example", "--template", "Sample Web", "--config", self.config(cfg))
+        report = self.preview(*args, status=6)
+        limit = report["changes"][-1]
+        self.assertEqual(limit["proposed"], 7)
+        self.assertEqual(limit["overridden"], ["template/p1", "profile/base", "profile/later", "profile/custom"])
+        self.assertEqual(limit["source"], "exception")
+        cfg["profiles"] = dict(reversed(list(cfg["profiles"].items())))
+        self.config(dict(reversed(list(cfg.items()))))
+        self.sql(self.board, "UPDATE swimlanes SET position=-position")
+        self.assertEqual(report, self.preview(*args, status=6))
+        for data, error in [({"version": 2}, "schema"),
+                            ({"version": 1, "profiles": {"a": {"parents": ["b"]}}}, "parent"),
+                            ({"version": 1, "profiles": {"a": {"parents": ["b"]},
+                                                        "b": {"parents": ["a"]}}}, {"cycle": "a -> b -> a"})]:
+            self.config(data)
+            self.assertEqual(self.response(*args, status=5)["error"], error)
+
+    def test_health(self):
+        args = ("prompts", "--board", "Sample API")
+        self.local({"prompts": [{"starter": "unused.invalid"}]})
+        change = self.preview(*args)["changes"][0]
+        self.assertFalse(change["present"])
+        prompt = change["proposed"]
+        self.assertIn("Add " + prompt["name"], self.invoke(self.ruby, ROOT / "bin/kextra", *args))
+        self.local({"prompts": [dict(prompt, extra="unused.invalid")]})
+        self.assertFalse(self.preview(*args)["changes"])
+        old = dict(prompt, message="old")
+        self.local({"prompts": [old]})
+        self.assertEqual(self.preview(*args)["changes"][0]["current"], old)
+        for entries, code in [([old, old], 3), ([dict(old, starter=True)], 5),
+                              ([dict(old, id="other")], 5), ([None], 5)]:
+            self.local({"prompts": entries})
+            self.response(*args, status=code)
+        self.local({})
+        legacy = self.home / "Sample API/.kangentic"
+        legacy.mkdir()
+        (legacy / "config.json").write_text('{"boardPrompts":[]}')
+        self.assertEqual(self.response(*args, status=5)["error"], "legacy")
+
+    def test_mixed_profiles_and_independent_layer(self):
+        cfg = {"version": 1,
+               "profiles": {"one": {"columns": {"Review": {"maxAgents": 3}}},
+                            "two": {"columns": {"Review": {"maxAgents": 4}}}},
+               "boards": {"Sample API": {"profile": "one", "aliases": {"Code Review": ["Review"]}},
+                          "Sample Web": {"profile": "two", "aliases": {"Code Review": ["Review"],
+                                                                     "Executing": ["In progress"]}}}}
+        args = ("configure", "--config", self.config(cfg))
+        reports = self.response(*args, "--all")["preview"]
+        self.assertEqual([p["changes"][0]["proposed"] for p in reports], [3, 4])
+        for db in [self.board, self.data / "projects/p1.db"]:
+            self.sql(db, """INSERT INTO swimlanes VALUES
+                ('a','Planning',NULL,0,0,NULL,0,0,5),('b','Testing',NULL,0,0,NULL,0,0,6),
+                ('c','PR Review',NULL,0,0,NULL,0,0,7),('d','Merge',NULL,0,0,NULL,0,0,8)""")
+        for names in [("--all",), ("--board", "Sample Web")]:
+            reports = self.response(*args, *names, "--layer", "with-plannotator-approvals",
+                                    status=6)["preview"]
+            self.assertEqual(len(reports), 2 if names[0] == "--all" else 1)
+            self.assertEqual(reports[-1]["stages"]["Executing"], "other1")
+            self.assertTrue(all(c["field"] != "model" for p in reports for c in p["changes"]))
+
+    def test_workflow(self):
+        base = ("configure", "--board", "Sample API")
+        self.assertEqual(self.preview(*base)["changes"], [])
+        self.response(*base, "--preset", "astra-delivery@2", status=5)
+        preset = (*base, "--preset", "astra-delivery@1")
+        self.response(*preset, status=3)
+        self.sql(self.board, """INSERT INTO swimlanes VALUES
+            ('p','Draft','planning',0,0,NULL,0,0,4),
+            ('t','Testing',NULL,0,0,NULL,0,0,5),
+            ('r','PR Review',NULL,0,0,NULL,0,0,6),
+            ('m','Merge',NULL,0,0,NULL,0,0,7)""")
+        dest = {"aliases": {"Code Review": ["Review"]}}
+        cfg = {"version": 1, "boards": {"Sample API": dest}}
+        opts = ("--config", self.config(cfg))
+        native = self.preview(*preset, *opts, status=6)
+        self.assertIn("unsupported model", native["blockers"])
+        self.assertEqual(native["stages"]["Planning"], "p")
+        self.assertEqual(native["stages"]["Code Review"], "work0")
+        self.assertIn("native", [c["proposed"] for c in native["changes"] if c["field"] == "wait"])
+        rows = {v: {} for v in native["stages"].values()}
+        rows["p"] = {"permissions": "read-only", "firstMessage": "unused.invalid"}
+        inv = dict(columns=rows, capabilities=native["prerequisites"], locked=False,
+                   board_id="p0", account="sample", repository="sample/project", branch="topic")
+        dest["inventory"] = inv
+        self.config(cfg)
+        args = (*preset, *opts, "--layer", "with-plannotator-approvals")
+        report = self.preview(*args, status=6)
+        self.assertEqual(report, self.preview(*args, status=6))
+        self.assertIn("review unmanaged Planning firstMessage", report["blockers"])
+        local = {}
+        for change in report["changes"]:
+            target, key, value = (change[k] for k in ("target", "field", "proposed"))
+            self.assertNotEqual(key, "permissions")
+            if key in ("maxAgents", "autoSpawn"):
+                local.setdefault(target, {"id": target})[key] = value
+            else:
+                rows[target][key] = rows[target].get(key, "") + value
+        for target in ["p", "other0", "work0", "t", "r", "m"]:
+            self.assertEqual(rows[target]["model"], "gpt-6.3-astra")
+            self.assertEqual(rows[target]["agent"], "codex")
+            self.assertTrue(local.get(target, {"autoSpawn": target == "other0"})["autoSpawn"])
+        self.assertEqual(local["m"]["maxAgents"], 1)
+        self.assertEqual(rows["t"]["next"], "r")
+        self.assertEqual(rows["t"]["wait"], "none")
+        self.assertEqual(rows["r"]["wait"], "plannotator")
+        self.assertEqual(rows["r"]["changes"], "other0")
+        self.local({"columns": list(local.values())})
+        inv["capabilities"] = report["prerequisites"]
+        self.config(cfg)
+        self.assertFalse(self.preview(*args, status=6)["changes"])
+        rows["t"].update(wait="native", next="m")
+        inv["locked"] = True
+        dest["exceptions"] = {"Merge": {"maxAgents": 2}}
+        self.config(cfg)
+        blocked = self.preview(*args, status=6)["blockers"]
+        for reason in ["conflicting route Testing", "conflicting wait Testing",
+                       "policy violation m maxAgents", "Locked route"]:
+            self.assertTrue(any(reason in b for b in blocked))
+        for field, unsafe in [("board_id", "other"), ("branch", "refs/heads/main"),
+                              ("repository", "../else"), ("account", "-unsafe")]:
+            self.config(dict(cfg, boards={"Sample API": dict(dest, inventory=dict(inv, **{field: unsafe}))}))
+            self.response(*args, status=5)
+        dest["aliases"]["Testing"] = ["Review"]
+        self.config(cfg)
+        self.response(*args, status=5)
+
+    @unittest.skipUnless(VALIDATOR, "optional schema validator")
+    def test_schemas(self):
+        for schema_file, value in [
+            ("core/config-v1.schema.json", {"version": 1, "profiles": {"sample": {}}}),
+            ("core/presets/v1.schema.json", json.loads((ROOT / "core/presets/astra-delivery.json").read_text()))]:
+            schema = json.loads((ROOT / schema_file).read_text())
+            Draft202012Validator.check_schema(schema)
+            validator = Draft202012Validator(schema)
+            validator.validate(value)
+            self.assertFalse(validator.is_valid(dict(value, version=2)))
 
 
 if __name__ == "__main__":

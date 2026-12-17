@@ -89,7 +89,29 @@ impl Store {
             .collect()
     }
 
+    pub fn inventory(&self, name: &str) -> Result<Vec<Lane>> {
+        let project = exact(self.projects.iter().filter(|p| p.name == name))?;
+        self.lanes(project, &self.files()?, true)
+    }
+
     fn load(&self, project: &Project, files: &HashSet<PathBuf>) -> Result<Board> {
+        let columns = self
+            .lanes(project, files, false)?
+            .into_iter()
+            .map(|l| l.column)
+            .collect();
+        Ok(Board {
+            project: project.clone(),
+            columns,
+        })
+    }
+
+    fn lanes(
+        &self,
+        project: &Project,
+        files: &HashSet<PathBuf>,
+        inventory: bool,
+    ) -> Result<Vec<Lane>> {
         let path = self
             .root
             .join("projects")
@@ -97,12 +119,13 @@ impl Store {
         if !files.contains(&path) {
             return Err(Error::Database);
         }
-        let columns = read(&path, columns)?;
-        Ok(Board {
-            project: project.clone(),
-            columns,
-        })
+        read(&path, |db| columns(db, inventory))
     }
+}
+
+pub struct Lane {
+    pub role: Option<String>,
+    pub column: Column,
 }
 
 fn identity(row: &Row<'_>, index: usize) -> Result<String> {
@@ -121,7 +144,7 @@ fn flag(row: &Row<'_>, index: usize) -> Result<bool> {
     }
 }
 
-fn columns(db: &Connection) -> Result<Vec<Column>> {
+fn columns(db: &Connection, inventory: bool) -> Result<Vec<Lane>> {
     schema(
         db,
         "swimlanes",
@@ -153,7 +176,8 @@ fn columns(db: &Connection) -> Result<Vec<Column>> {
         let ghost = flag(row, 6)?;
         let archived = flag(row, 7)?;
         let role: Option<String> = row.get(2).map_err(|_| Error::Schema)?;
-        if ghost || archived || role.is_some_and(|r| !r.is_empty()) {
+        let role = role.filter(|r| !r.is_empty());
+        if ghost || archived || (!inventory && role.is_some()) {
             continue;
         }
         let _: i64 = row.get(8).map_err(|_| Error::Schema)?;
@@ -166,13 +190,16 @@ fn columns(db: &Connection) -> Result<Vec<Column>> {
                     .ok_or(Error::Invalid)
             })
             .transpose()?;
-        result.push(Column {
-            id,
-            name: identity(row, 1)?,
-            settings: Settings {
-                auto_spawn: flag(row, 3)?,
-                handoff_context: flag(row, 4)?,
-                max_agents,
+        result.push(Lane {
+            role,
+            column: Column {
+                id,
+                name: identity(row, 1)?,
+                settings: Settings {
+                    auto_spawn: flag(row, 3)?,
+                    handoff_context: flag(row, 4)?,
+                    max_agents,
+                },
             },
         });
     }

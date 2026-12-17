@@ -156,8 +156,8 @@ target/debug/kextra --agent --help
 `--data` takes precedence over `KANGENTIC_DATA`. Defaults are
 `~/Library/Application Support/kangentic` on macOS and
 `$XDG_CONFIG_HOME/kangentic` on Linux with `~/.config` as the fallback base.
-Local and SSH registrations use the local registry path. The reader never
-opens a project folder or connects to a host.
+Local and SSH registrations use the local registry path. The three snapshot commands above never
+open a project folder. No Rust command connects to a host.
 
 - `list` defaults to all projects ordered by name then ID. Repeat `--board`
   to select exact names in first-request order, or use `--all`.
@@ -177,15 +177,79 @@ opens a project folder or connects to a host.
 | 2 | `usage` |
 | 3 | `missing`, `ambiguous` |
 | 4 | `database`, `snapshot` |
-| 5 | `schema`, `invalid` |
+| 5 | `schema`, `invalid`, `duplicate`, `parent`, `cycle` with its path, `legacy`, `conflict` |
+| 6 | Preview returned with blocking diagnostics |
 
 Downstream Rust callers can use `kextra_core::data_dir`, `Store::open`,
 `Store::projects`, `Store::list`, `Store::inspect`, `Board::column` and
 `diff`. Each `Board` contains a registered `Project` and active `Column`
 values with typed `Settings`. The local folder is excluded from serialization.
-The reader reports database settings only. It does not resolve local overrides.
+These snapshot methods report database settings only. Use the preview API below for local overrides.
 
 Run `cargo test --workspace --locked` with Python 3, Ruby and sqlite3
 available for differential tests, plus `ruby test/kextra_test.rb`.
 After building, run `python3 test/contract.py target/debug/kextra --validate`
 with Python's jsonschema package installed for full schema validation.
+
+## Preview private profiles in Rust
+
+Use a trusted closed snapshot with its registered project folders available.
+These commands read personal overrides and print private diffs. They never
+apply changes. Keep the [v1 configuration](core/config-v1.schema.json)
+outside source control, for example in `$HOME/.config/kextra/profiles.json`.
+
+```json
+{
+  "version": 1,
+  "profiles": {
+    "base": {"columns": {"Review": {"maxAgents": 2}}},
+    "quiet": {"parents": ["base"], "columns": {"Review": {"autoSpawn": false}}}
+  },
+  "groups": {"sample": {"Sample API": "Executing", "Sample Web": "In progress"}},
+  "boards": {
+    "Sample API": {"exceptions": {"Review": {"maxAgents": 1}}},
+    "Sample Web": {"aliases": {"Executing": ["In progress"], "Code Review": ["Review"]}}
+  },
+  "policy": {"Review": {"autoSpawn": false}}
+}
+```
+
+```sh
+cfg="$HOME/.config/kextra/profiles.json"
+target/debug/kextra configure --config "$cfg" --profile quiet --group sample
+target/debug/kextra --json audit --config "$cfg" --profile quiet --board 'Sample API'
+target/debug/kextra copy 'Sample Web' --board 'Sample API'
+target/debug/kextra set --map examples/board-groups.example.json --group delivery --set maxAgents=2
+target/debug/kextra prompts --all
+```
+
+The first preview caps Review at one agent on Sample API and two on Sample Web.
+The group selects boards for profiles and maps work column names for `set`.
+Use `--column` with repeated `--board` or `--all` for one exact column name.
+For combined previews add `--template 'Sample Web'` to `configure` and select
+a different destination. Inspect `changes`, `matched`, `skipped`, `risks` and
+`blockers` in JSON. An empty change list can still have blockers.
+
+### Astra Delivery and With Plannotator approvals
+
+[Version 1](core/presets/astra-delivery.json) is a portable kextra preset
+with its own [schema](core/presets/v1.schema.json). It leaves native strategy
+profiles alone. On a synthetic board with all eight stages, preview it with
+the optional approval layer.
+
+```sh
+target/debug/kextra --agent configure --board 'Sample Web' --config "$cfg" \
+  --preset astra-delivery@1 --layer with-plannotator-approvals
+```
+
+Omit `--layer` for native approval. Omit `--preset` to preview the layer on
+a compatible existing profile. Either option applies only to selected boards.
+Choose a board, group or all explicitly. The layer requires local Plannotator,
+interactive native Codex plan mode, read-only Planning permissions, private
+card links and a trusted adapter that verifies live events. Keep review URLs,
+plans and feedback private. If the browser fails, use the reachable card link.
+
+**Expect exit 6 for workflow previews.** Snapshot mode cannot attest to live
+capabilities, launch reviews, grant approvals, publish or move cards. Missing
+or ambiguous stages stop resolution. See [composition and handoff](DESIGN.md)
+for evidence requirements, migration and removal.

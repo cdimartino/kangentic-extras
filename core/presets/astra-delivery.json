@@ -1,0 +1,15 @@
+{
+  "name": "astra-delivery",
+  "version": 1,
+  "agent": "codex",
+  "model": "gpt-6.3-astra",
+  "route": ["To Do", "Planning", "Executing", "Code Review", "Testing", "PR Review", "Merge", "Done"],
+  "instructions": {
+    "Planning": "Start interactive native /plan in read-only mode. Verify actual mode. Obtain explicit owner approval of this proposal before handoff.",
+    "Executing": "Implement only the approved revision. Self-review, run tests and commit locally. Fix requested changes and repeat independent review.",
+    "Code Review": "Start a fresh isolated independent full-branch review. Return findings privately for fixes and re-review. Pass only the reviewed revision.",
+    "Testing": "Run format, Clippy, locked tests, Ruby parity, security and privacy on the reviewed head and base. Record evidence and risks. On success automatically enter PR Review without publication or owner wait.",
+    "PR Review": "Verify the tested branch and privacy checks. Create or reuse one PR. Require explicit owner approval of its exact tested head and base. Return changes privately to Executing and repeat review and tests.",
+    "Merge": "Serialize. Revalidate live destination, decision, head, base and required checks. Guard the head, follow integration and verify the exact merged revision on main and dependency readiness before Done."
+  }
+}
