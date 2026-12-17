@@ -1,0 +1,144 @@
+use clap::{CommandFactory, Parser, Subcommand};
+use kextra_core::{Board, Error, Result, Store, data_dir, diff};
+use serde_json::{Value, json};
+use std::{env, path::PathBuf, process::ExitCode};
+
+#[derive(Parser)]
+#[command(about = "Read a closed Kangentic snapshot")]
+struct Cli {
+    /// Directory containing index.db
+    #[arg(long, global = true)]
+    data: Option<PathBuf>,
+    /// Emit a versioned JSON response
+    #[arg(long, global = true)]
+    json: bool,
+    /// Noninteractive JSON mode
+    #[arg(long, global = true)]
+    agent: bool,
+    #[command(subcommand)]
+    command: Action,
+}
+
+#[derive(Subcommand)]
+enum Action {
+    /// List active work columns
+    List {
+        #[arg(long, conflicts_with = "all")]
+        board: Vec<String>,
+        #[arg(long)]
+        all: bool,
+    },
+    /// Inspect one exact board and optionally one exact column
+    Inspect {
+        board: String,
+        #[arg(long)]
+        column: Option<String>,
+    },
+    /// Compare settings by exact work column name
+    Diff { left: String, right: String },
+}
+
+fn render(board: &Board) {
+    println!("{}", clean(&board.project.name));
+    for col in &board.columns {
+        println!(
+            "  {}  {}",
+            clean(&col.name),
+            serde_json::to_string(&col.settings).expect("settings")
+        );
+    }
+}
+fn clean(s: &str) -> String {
+    s.replace(char::is_control, "?")
+}
+
+fn run(cli: Cli, machine: bool) -> Result<Value> {
+    let var = |key| env::var_os(key).map(PathBuf::from);
+    let dir = data_dir(
+        cli.data,
+        var("KANGENTIC_DATA"),
+        var("HOME"),
+        var("XDG_CONFIG_HOME"),
+        cfg!(target_os = "macos"),
+    )?;
+    let store = Store::open(&dir)?;
+    Ok(match cli.command {
+        Action::List { board, .. } => {
+            let boards = store.list(&board)?;
+            if !machine {
+                boards.iter().for_each(render);
+            }
+            json!({"list":boards})
+        }
+        Action::Inspect { board, column } => {
+            let mut board = store.inspect(&board)?;
+            if let Some(label) = column {
+                board.columns = vec![board.column(&label)?.clone()];
+            }
+            if !machine {
+                render(&board);
+            }
+            json!({"inspect":board})
+        }
+        Action::Diff { left, right } => {
+            let a = store.inspect(&left)?;
+            let b = store.inspect(&right)?;
+            let changes = diff(&a, &b)?;
+            if !machine {
+                println!("{}", json!(changes));
+            }
+            json!({"diff":changes})
+        }
+    })
+}
+
+fn help() -> Value {
+    let cmd = Cli::command();
+    let commands: Vec<_> = cmd
+        .get_subcommands()
+        .map(|sub| {
+            let arguments: Vec<_> = sub
+                .get_arguments()
+                .map(|arg| {
+                    arg.get_long()
+                        .map(|s| format!("--{s}"))
+                        .unwrap_or_else(|| arg.get_id().to_string())
+                })
+                .collect();
+            json!({"name":sub.get_name(), "arguments":arguments})
+        })
+        .collect();
+    json!({"help":{"commands":commands,"options":["--data","--agent","--json","--help"]}})
+}
+
+fn main() -> ExitCode {
+    // Recognize machine mode even when argument parsing fails.
+    let machine = env::args_os()
+        .take_while(|s| s != "--")
+        .any(|s| s == "--agent" || s == "--json");
+    let result = match Cli::try_parse() {
+        Ok(cli) => run(cli, machine),
+        Err(e) if e.kind() == clap::error::ErrorKind::DisplayHelp => {
+            if !machine {
+                print!("{e}");
+                return ExitCode::SUCCESS;
+            }
+            Ok(help())
+        }
+        Err(_) => Err(Error::Usage),
+    };
+    let (mut response, status) = match result {
+        Ok(data) => (data, 0),
+        Err(err) => {
+            if !machine {
+                eprintln!("{err}");
+            }
+            (json!({"error":err}), err.status())
+        }
+    };
+    if machine {
+        response["version"] = json!(1);
+        println!("{response}");
+    }
+    ExitCode::from(status)
+}

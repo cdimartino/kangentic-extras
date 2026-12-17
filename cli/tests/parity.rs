@@ -1,0 +1,11 @@
+use std::process::Command;
+
+#[test]
+fn synthetic_cli_contract() {
+    let status = Command::new("python3")
+        .arg("../test/contract.py")
+        .arg(env!("CARGO_BIN_EXE_kextra"))
+        .status()
+        .expect("Python 3 required for parity tests");
+    assert!(status.success());
+}
