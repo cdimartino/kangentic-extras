@@ -125,6 +125,9 @@ impl Engine<'_> {
         };
         let mut request = edit.request(&mut body)?;
         let workflow = matches!(&edit.operation,Operation::Configure(o) if o.preset.is_some() || !o.layers.is_empty());
+        if workflow {
+            body.layer_version = crate::workflow::PROMPT_REVISION;
+        }
         if workflow && !self.adapter.workflow() {
             return Err(Error::Blocked);
         }

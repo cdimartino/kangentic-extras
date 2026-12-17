@@ -3,13 +3,22 @@
   "version": 1,
   "agent": "codex",
   "model": "gpt-6.3-astra",
-  "route": ["To Do", "Planning", "Executing", "Code Review", "Testing", "PR Review", "Merge", "Done"],
+  "route": [
+    "To Do",
+    "Planning",
+    "Executing",
+    "Code Review",
+    "Testing",
+    "PR Review",
+    "Merge",
+    "Done"
+  ],
   "instructions": {
-    "Planning": "Start interactive native /plan in read-only mode. Verify actual mode. Obtain explicit owner approval of this proposal before handoff.",
-    "Executing": "Implement only the approved revision. Self-review, run tests and commit locally. Fix requested changes and repeat independent review.",
-    "Code Review": "Start a fresh isolated independent full-branch review. Return findings privately for fixes and re-review. Pass only the reviewed revision.",
-    "Testing": "Run format, Clippy, locked tests, Ruby parity, security and privacy on the reviewed head and base. Record evidence and risks. On success automatically enter PR Review without publication or owner wait.",
-    "PR Review": "Verify the tested branch and privacy checks. Create or reuse one PR. Require explicit owner approval of its exact tested head and base. Return changes privately to Executing and repeat review and tests.",
-    "Merge": "Serialize. Revalidate live destination, decision, head, base and required checks. Guard the head, follow integration and verify the exact merged revision on main and dependency readiness before Done."
+    "Planning": "Start interactive native /plan in read-only mode. Verify the active Planning visit, session and revision. Draft only the scoped proposal. Wait for explicit owner approval before execution.",
+    "Executing": "Check the approved proposal against the current scope. Implement only that revision. Self-review, run project checks and commit locally. Keep requested changes private and repeat independent review after fixes.",
+    "Code Review": "Start a fresh isolated independent full-branch review against the base. Reconcile the approved plan, live acceptance criteria and downstream dependencies. Record explicitly deferred findings with their owning cards without blocking unless they affect current acceptance, correctness or authorization. Stop for owner resolution of missing approval, ambiguity, correctness or authorization concerns.",
+    "Testing": "Verify a clean checkout of the full reviewed head and base, prerequisites and required project checks. Run them and record commands, outcomes, counts where available, justified exclusions and risks. Missing, skipped or failed required checks and revision drift block advancement. Never publish during Testing.",
+    "PR Review": "Verify the tested branch, base, privacy checks and authorized destination. Create or update one PR only when authorized. Require explicit owner approval of the exact tested head and base. Send changes privately to Executing for fresh review and tests.",
+    "Merge": "Serialize integration. Revalidate the destination, current explicit decision, exact head and base and required checks. Guard the head on merge. Follow integration and verify the exact merged revision on main and dependency readiness before Done."
   }
 }

@@ -60,6 +60,7 @@ fn valid(parts: &[&str]) -> bool {
 pub struct Proposal<'a> {
     pub board: &'a str,
     pub task: &'a str,
+    pub visit: &'a str,
     pub session: &'a str,
     pub revision: &'a str,
 }
@@ -85,21 +86,77 @@ impl Link<'_> {
             })
     }
 }
+/// Authenticated latest draft for this visit, never an arbitrary transcript match.
+#[derive(Clone, Copy)]
+pub struct Draft<'a> {
+    pub scope: Proposal<'a>,
+    pub text: &'a str,
+}
+
+pub fn complete_proposal(text: &str, markdown_end: Option<&str>) -> bool {
+    let mut lines = text.lines();
+    let Some(last) = lines.next_back() else {
+        return false;
+    };
+    let native = last == "</proposed_plan>";
+    if native {
+        if lines.next() != Some("<proposed_plan>") {
+            return false;
+        }
+    } else if markdown_end != Some(last) || !valid(&[last]) {
+        return false;
+    }
+    let mut content = false;
+    let mut fence = None;
+    for line in lines {
+        if line.contains("<proposed_plan>") || line.contains("</proposed_plan>") || line == last {
+            return false;
+        }
+        let trimmed = line.trim();
+        if let Some(marker) = fence {
+            if trimmed == marker {
+                fence = None;
+            }
+        } else if trimmed.starts_with("```") || trimmed.starts_with("~~~") {
+            fence = Some(&trimmed[..3]);
+        } else if !trimmed.is_empty() {
+            content = true;
+        }
+    }
+    content && fence.is_none()
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Connection<'a> {
+    Verified { board: &'a str },
+    ReadFailed { retries: u8 },
+    Stale,
+}
 #[derive(Clone, Copy)]
 pub struct Planning<'a> {
     pub proposal: Proposal<'a>,
     pub readonly: bool,
     pub actual_plan_mode: bool,
-    pub complete: bool,
+    pub suspended: bool,
+    pub retry: bool,
+    pub latest: Option<Draft<'a>>,
+    pub turn_text: Option<&'a str>,
+    /// Exact completion line from trusted workflow configuration.
+    pub markdown_end: Option<&'a str>,
+    pub connection: Connection<'a>,
+    pub uncertain_write: bool,
     pub tooling: bool,
+    /// None means a safe read confirmed there is no current review.
     pub link: Option<Link<'a>>,
     pub receipt: Option<Receipt<Proposal<'a>>>,
 }
 #[derive(Debug, PartialEq, Eq)]
 pub enum PlanAction<'a> {
     Hold,
+    RecoverDraft,
     RetryInteractivePlanKeepingDraft,
-    RemoveStaleLink,
+    RetryRead,
+    ReconcileReview,
     RetryLocalTool,
     OpenPrivate(Proposal<'a>),
     RetryCardLink,
@@ -110,22 +167,26 @@ pub enum PlanAction<'a> {
 impl PlanAction<'_> {
     pub fn retry_instructions(&self) -> Option<&'static str> {
         match self {
-            Self::RetryInteractivePlanKeepingDraft => Some(
-                "Keep the draft and read-only session. Deliver /plan interactively and verify the mode before retrying.",
+            Self::RecoverDraft => Some(
+                "Preserve the draft. Resume the same read-only Planning visit and verify the latest complete proposal, session and revision. Never regenerate or advance on retry.",
             ),
-            Self::RemoveStaleLink => {
-                Some("Remove the stale card link and open the current revision locally.")
-            }
+            Self::RetryInteractivePlanKeepingDraft => Some(
+                "Keep the draft and read-only session. Verify interactive /plan mode before retrying.",
+            ),
+            Self::RetryRead => Some("Retry only the project connection read, at most twice."),
+            Self::ReconcileReview => Some(
+                "Keep the draft. Reconnect to this project and inspect the existing review and card attachment. Resolve stale links or uncertain writes before continuing. Do not repeat writes.",
+            ),
             Self::RetryLocalTool => Some(
-                "Check the local Plannotator installation and reopen the same proposal privately.",
+                "Restore local Plannotator and check for an existing private review before opening one.",
             ),
             Self::RetryCardLink => Some(
-                "Attach the reachable local review link to this card and verify it is clickable.",
+                "Preserve the draft. Verify attachment on this card. If it failed, reconcile privately before any new write.",
             ),
             Self::AwaitOwner {
                 retry_browser: true,
                 ..
-            } => Some("Browser launch failed. Open the private card link or retry the browser."),
+            } => Some("Open the verified private card link or retry the browser."),
             _ => None,
         }
     }
@@ -134,28 +195,58 @@ impl PlanAction<'_> {
 pub fn planning<'a>(live: Live, p: Planning<'a>) -> PlanAction<'a> {
     use PlanAction::*;
     let q = p.proposal;
-    if !live.at(Stage::Planning) || !p.readonly || !valid(&[q.board, q.task, q.session]) {
+    if !live.at(Stage::Planning)
+        || !p.readonly
+        || !valid(&[q.board, q.task, q.visit, q.session, q.revision])
+    {
         return Hold;
     }
-    if p.link
-        .is_some_and(|l| l.proposal != q || !l.local() || !l.reachable || !p.complete)
-    {
-        return RemoveStaleLink;
+    if p.suspended {
+        return RecoverDraft;
     }
     if !p.actual_plan_mode {
         return RetryInteractivePlanKeepingDraft;
     }
-    if !p.complete || !valid(&[q.revision]) {
+    let Some(draft) = p.latest else {
+        return RecoverDraft;
+    };
+    if draft.scope != q
+        || !complete_proposal(draft.text, p.markdown_end)
+        || p.turn_text.is_some_and(|text| text != draft.text)
+        || (!p.retry && p.turn_text.is_none() && p.receipt.is_none())
+    {
+        return RecoverDraft;
+    }
+    let decision = live.decision(q, p.receipt);
+    if p.receipt.is_some() && !matches!(decision, Some(Decision::Approve | Decision::Changes)) {
         return Hold;
+    }
+    if decision == Some(Decision::Changes) {
+        return if p.retry { Hold } else { RevisePrivately(q) };
     }
     let mut ready = Hold;
     if live.mode == Mode::Plannotator {
+        if p.uncertain_write {
+            return ReconcileReview;
+        }
+        match p.connection {
+            Connection::Verified { board } if board == q.board => (),
+            Connection::ReadFailed { retries: 0..=1 } => return RetryRead,
+            _ => return ReconcileReview,
+        }
         if !p.tooling {
             return RetryLocalTool;
         }
         let Some(link) = p.link else {
-            return OpenPrivate(q);
+            return if p.receipt.is_none() {
+                OpenPrivate(q)
+            } else {
+                ReconcileReview
+            };
         };
+        if link.proposal != q || !link.local() || !link.reachable {
+            return ReconcileReview;
+        }
         if !link.clickable_on_card {
             return RetryCardLink;
         }
@@ -164,11 +255,10 @@ pub fn planning<'a>(live: Live, p: Planning<'a>) -> PlanAction<'a> {
             retry_browser: !link.browser_opened,
         };
     }
-    match live.decision(q, p.receipt) {
-        Some(Decision::Approve) => ExecuteOnce(q),
-        Some(Decision::Changes) => RevisePrivately(q),
-        None if p.receipt.is_none() => ready,
-        _ => Hold,
+    if !p.retry && decision == Some(Decision::Approve) {
+        ExecuteOnce(q)
+    } else {
+        ready
     }
 }
 
@@ -216,12 +306,21 @@ impl Revision<'_> {
             self.head,
             self.base,
             self.attempt,
+            self.proposal.visit,
             self.proposal.session,
             self.proposal.revision,
         ]) && self.proposal.board == self.board
             && self.proposal.task == self.task
             && destination(self.account, self.repository, self.branch)
             && self.head != self.base
+            && [self.head, self.base].iter().all(|sha| {
+                sha.len() == self.head.len()
+                    && matches!(sha.len(), 40 | 64)
+                    && sha
+                        .bytes()
+                        .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+                    && sha.bytes().any(|b| b != b'0')
+            })
     }
 }
 #[derive(Clone, Copy)]
@@ -241,23 +340,43 @@ pub struct Review<'a> {
     pub isolated: bool,
     pub fresh: bool,
     pub full_branch: bool,
+    pub reconciled_plan_and_criteria: bool,
+    pub dependencies_checked: bool,
+    pub deferred: &'a [Deferred<'a>],
+    pub unresolved: bool,
+    pub risks: &'a str,
     pub passed: bool,
+}
+#[derive(Clone, Copy)]
+pub struct Deferred<'a> {
+    pub finding: &'a str,
+    pub owner_card: u64,
+    pub explicitly_deferred: bool,
+    pub affects_current_gate: bool,
+}
+
+#[derive(Clone, Copy)]
+pub struct ResultRecord<'a> {
+    pub command: &'a str,
+    pub outcome: Checks,
+    pub count: Option<u64>,
+    pub skipped: u64,
 }
 #[derive(Clone, Copy)]
 pub struct Tests<'a> {
     pub revision: Revision<'a>,
-    pub format: bool,
-    pub clippy: bool,
-    pub locked: bool,
-    pub ruby: bool,
-    pub security: bool,
-    pub privacy: bool,
+    pub clean: bool,
+    pub prerequisites_verified: bool,
+    pub results: &'a [ResultRecord<'a>],
+    pub exclusions: &'a [(&'a str, &'a str)],
     pub evidence: &'a str,
     pub risks: &'a str,
 }
 #[derive(Clone, Copy)]
 pub struct Evidence<'a> {
     pub current: Revision<'a>,
+    /// Independently resolved from the current project's required checks.
+    pub required: &'a [&'a str],
     pub work: Work<'a>,
     pub review: Option<Review<'a>>,
     pub tests: Option<Tests<'a>>,
@@ -281,6 +400,17 @@ impl Evidence<'_> {
                     && r.isolated
                     && r.fresh
                     && r.full_branch
+                    && r.reconciled_plan_and_criteria
+                    && r.dependencies_checked
+                    && valid(&[r.risks])
+                    && (!passed
+                        || (!r.unresolved
+                            && r.deferred.iter().all(|f| {
+                                f.owner_card > 0
+                                    && valid(&[f.finding])
+                                    && f.explicitly_deferred
+                                    && !f.affects_current_gate
+                            })))
                     && r.passed == passed
             })
     }
@@ -288,12 +418,23 @@ impl Evidence<'_> {
         self.review_result(true)
             && self.tests.is_some_and(|t| {
                 t.revision == self.current
-                    && t.format
-                    && t.clippy
-                    && t.locked
-                    && t.ruby
-                    && t.security
-                    && t.privacy
+                    && t.clean
+                    && t.prerequisites_verified
+                    && !self.required.is_empty()
+                    && valid(self.required)
+                    && self.required.len() == t.results.len()
+                    && self.required.iter().enumerate().all(|(i, command)| {
+                        !self.required[..i].contains(command)
+                            && t.results.iter().any(|r| {
+                                r.command == *command
+                                    && r.outcome == Checks::Passed
+                                    && r.skipped == 0
+                                    && r.count != Some(0)
+                            })
+                    })
+                    && t.exclusions
+                        .iter()
+                        .all(|&(name, why)| valid(&[name, why]) && !self.required.contains(&name))
                     && valid(&[t.evidence, t.risks])
             })
     }
@@ -372,9 +513,9 @@ pub fn delivery<'a>(live: Live, d: Delivery<'a>) -> Action<'a> {
     }
     match live.stage {
         Stage::Executing if e.implemented() => return Advance(Stage::CodeReview),
-        Stage::CodeReview if e.review_result(true) => return Advance(Stage::Testing),
+        Stage::CodeReview if !d.blocked && e.review_result(true) => return Advance(Stage::Testing),
         Stage::CodeReview if e.review_result(false) => return FixPrivately,
-        Stage::Testing if e.tested() => return Advance(Stage::PrReview),
+        Stage::Testing if !d.blocked && e.tested() => return Advance(Stage::PrReview),
         Stage::PrReview | Stage::Merge if e.tested() && d.destination_verified => (),
         _ => return Hold,
     }

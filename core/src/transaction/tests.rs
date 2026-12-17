@@ -161,7 +161,7 @@ impl Adapter for Fixture {
                 }
             }
         }
-        let mut capabilities:BTreeSet<String>="routes waits readonlyPlan interactivePlan independentReview checks guardedMerge liveState privateFeedback singlePR mainVerification managedPrompts plannotator cardLink revisionReceipts guidedDiff agent model autoSpawn maxAgents ruleOrder".split_whitespace().map(String::from).collect();
+        let mut capabilities:BTreeSet<String>="routes waits readonlyPlan interactivePlan independentReview checks guardedMerge liveState privateFeedback singlePR mainVerification managedPrompts proposalHistory projectChecks reviewEvidence projectConnection writeReconciliation plannotator cardLink revisionReceipts guidedDiff agent model autoSpawn maxAgents ruleOrder".split_whitespace().map(String::from).collect();
         if !self.supported.get() {
             capabilities.remove("guardedMerge");
         }
@@ -538,7 +538,7 @@ fn delivery_scopes_effective_state_and_removal() {
             !row(&native, "4")["entryPrompt"]
                 .as_str()
                 .unwrap()
-                .contains("without owner wait")
+                .contains(LAYER)
         );
         f.apply(Action::Rollback(remove.run));
         assert_eq!(read(), applied);
@@ -628,4 +628,83 @@ fn standalone_layer_undo_restores_old_gate() {
     f.apply(Action::RemoveLayer(run.run));
     let local: Value = config::read(&f.file("a")).unwrap();
     assert_eq!(local, original);
+}
+
+#[test]
+fn event_prompts_are_versioned_reversible_and_scoped() {
+    for (base, layer) in [(true, false), (false, true), (true, true)] {
+        let f = Fixture::new(true);
+        let original = br#"{"columns":[{"id":"1","agent":"codex","recovery":"  "}],"keep":null}"#;
+        fs::write(f.file("a"), original).unwrap();
+        let action = Action::Apply(Edit {
+            scope: Scope::Boards(vec!["a".into()]),
+            operation: Operation::Configure(Configure {
+                preset: base.then(|| "astra-delivery@1".into()),
+                layers: if layer { vec![LAYER.into()] } else { vec![] },
+                ..Default::default()
+            }),
+            config: None,
+            map: None,
+        });
+        let mut stale = f.sign(action.clone());
+        assert_eq!(stale.plan.body.layer_version, 2);
+        stale.plan.body.layer_version = 1;
+        stale.plan = Plan::new(stale.plan.body).unwrap();
+        stale.signature = hex(f
+            .key
+            .sign(format!("kextra-human-v1:{}", stale.plan.digest).as_bytes())
+            .as_ref());
+        assert!(matches!(f.engine().apply(&stale), Err(Error::Stale)));
+        assert_eq!(fs::read(f.file("a")).unwrap(), original);
+        let applied = f.apply(action.clone());
+        assert!(!f.file("b").exists());
+        assert!(f.sign(action).plan.unchanged());
+        let data: Value = config::read(&f.file("a")).unwrap();
+        for stage in 1..=6 {
+            let id = stage.to_string();
+            let row = data["columns"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|r| r["id"] == id)
+                .unwrap();
+            let text = |field: &str| row[field].as_str().unwrap();
+            assert!(text("firstMessage").contains("Do not start work"));
+            assert!(!text("firstMessage").contains("Start interactive"));
+            assert!(text("recovery").contains("replay entry"));
+            assert!(text("revision").contains("scope"));
+            assert!(text("handoff").contains("scope"));
+            let bodies: BTreeSet<_> = [
+                "entryPrompt",
+                "firstMessage",
+                "turnEnd",
+                "recovery",
+                "revision",
+                "handoff",
+            ]
+            .map(|field| {
+                let value = text(field);
+                assert!(value.contains("prompts v2"));
+                assert_eq!(value.contains(LAYER), layer);
+                value.lines().nth(2).unwrap()
+            })
+            .into_iter()
+            .collect();
+            assert_eq!(bodies.len(), 6);
+            match stage {
+                1 => {
+                    assert!(text("turnEnd").contains("</proposed_plan>"));
+                    assert!(text("recovery").contains("without turn text"));
+                    assert_eq!(text("turnEnd").contains("native owner approval"), !layer);
+                    assert_eq!(text("turnEnd").contains("project connection"), layer);
+                    assert!(text("recovery").starts_with("  <!--"));
+                }
+                3 => assert!(text("handoff").contains("owning cards")),
+                4 => assert!(text("turnEnd").contains("skipped")),
+                _ => (),
+            }
+        }
+        f.apply(Action::Rollback(applied.run));
+        assert_eq!(fs::read(f.file("a")).unwrap(), original);
+    }
 }

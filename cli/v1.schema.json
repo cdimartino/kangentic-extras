@@ -195,7 +195,7 @@
               "$ref": "#/$defs/text"
             },
             "layer_version": {
-              "const": 1
+              "enum": [1, 2]
             },
             "sources": {
               "type": "object"
