@@ -460,14 +460,29 @@ pub fn compose(
             }
         }
     }
-    if live && managed_versions.contains(&2) {
+    if live && !managed_versions.contains(&0) {
         let inventory = inv.ok_or(Error::Blocked)?;
-        for (idx, wait) in [(1, "plannotator"), (4, "none"), (5, "plannotator")] {
+        let gate = if managed_versions.contains(&2) {
+            "plannotator"
+        } else {
+            "native"
+        };
+        for (idx, wait) in [(1, gate), (4, "none"), (5, gate)] {
             if inventory
                 .columns
                 .get(&route[idx].column.id)
                 .and_then(|r| r.get("wait"))
                 != Some(&json!(wait))
+            {
+                return Err(Error::Conflict);
+            }
+        }
+        for idx in [3, 5] {
+            if inventory
+                .columns
+                .get(&route[idx].column.id)
+                .and_then(|r| r.get("changes"))
+                != Some(&json!(route[2].column.id))
             {
                 return Err(Error::Conflict);
             }
@@ -486,7 +501,9 @@ pub fn compose(
             .columns
             .get(&route[0].column.id)
             .and_then(|r| r.get("ruleOrder"))
-            .is_none()
+            != Some(&json!(
+                route.iter().map(|lane| &lane.column.id).collect::<Vec<_>>()
+            ))
         {
             return Err(Error::Conflict);
         }

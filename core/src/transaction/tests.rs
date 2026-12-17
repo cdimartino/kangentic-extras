@@ -187,6 +187,28 @@ impl Adapter for Fixture {
     }
     fn checkpoint(&self, i: usize, phase: &str) -> Result<()> {
         match (self.fault.get(), i, phase) {
+            ("source", 1, "after") => {
+                Connection::open(self.data.join("projects/b.db"))
+                    .unwrap()
+                    .execute_batch("ALTER TABLE swimlanes ADD COLUMN extra")
+                    .unwrap();
+                Ok(())
+            }
+            ("stage", 0, "before") => {
+                let temp = fs::read_dir(self.data.join("a"))
+                    .unwrap()
+                    .map(|entry| entry.unwrap().path())
+                    .find(|p| {
+                        p.file_name()
+                            .unwrap()
+                            .to_str()
+                            .unwrap()
+                            .starts_with(".kextra-")
+                    })
+                    .unwrap();
+                fs::write(temp, b"{}").unwrap();
+                Ok(())
+            }
             ("second", 1, "before") | ("interrupt", 0, "after") => Err(Error::Storage),
             ("race", 0, "before") | ("readback", 0, "after") => {
                 fs::write(self.file("a"), b"{}").unwrap();
@@ -196,6 +218,66 @@ impl Adapter for Fixture {
         }
     }
 }
+#[test]
+fn final_source_drift_fails_apply_even_with_matching_files() {
+    let f = Fixture::new(false);
+    f.fault.set("source");
+    let report = f.engine().apply(&f.sign(f.edit())).unwrap();
+    assert_eq!(report.completed, ["a", "b"]);
+    assert!(matches!(report.error, Some(Error::Stale)));
+    assert!(report.failed());
+}
+
+#[test]
+fn changed_staging_file_never_reaches_destination() {
+    let f = Fixture::new(false);
+    f.fault.set("stage");
+    let report = f.engine().apply(&f.sign(f.edit())).unwrap();
+    assert!(report.failed());
+    assert!(!f.file("a").exists());
+    assert!(!f.file("b").exists());
+}
+
+#[test]
+fn destination_cannot_be_the_private_profile() {
+    let f = Fixture::new(false);
+    fs::write(f.file("a"), br#"{"version":1}"#).unwrap();
+    let Action::Apply(mut edit) = f.edit() else {
+        unreachable!()
+    };
+    edit.config = Some(f.file("a"));
+    assert!(matches!(
+        f.engine().plan(Action::Apply(edit), 20),
+        Err(Error::Conflict)
+    ));
+}
+
+#[test]
+fn reject_partial_routes_with_intact_prompts() {
+    for layered in [false, true] {
+        let f = Fixture::new(true);
+        let Action::Apply(mut edit) = f.edit() else {
+            unreachable!()
+        };
+        if !layered && let Operation::Configure(options) = &mut edit.operation {
+            options.layers.clear();
+        }
+        let action = Action::Apply(edit);
+        f.apply(action.clone());
+        assert!(f.sign(action.clone()).plan.unchanged());
+        let mut local: Value = config::read(&f.file("a")).unwrap();
+        let row = local["columns"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|r| r["id"] == "5")
+            .unwrap();
+        row.as_object_mut().unwrap().remove("changes");
+        fs::write(f.file("a"), encode(&local).unwrap()).unwrap();
+        assert!(f.engine().plan(action, 20).is_err());
+    }
+}
+
 #[test]
 fn binding_expiry_replay_and_scope() {
     let f = Fixture::new(false);

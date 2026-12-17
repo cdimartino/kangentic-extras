@@ -261,7 +261,7 @@ impl Engine<'_> {
                     batch.outputs[idx].as_deref(),
                     t.mode,
                     t.before.is_none(),
-                    |id| {
+                    |id, check_stage| {
                         staged = id;
                         run.save(&format!("{i}.intent"), &encode(&Intent { id })?)?;
                         #[cfg(test)]
@@ -275,6 +275,7 @@ impl Engine<'_> {
                         {
                             return Err(Error::Recovery);
                         }
+                        check_stage()?;
                         if t.current(self.adapter)? != t.before || self.adapter.now()? >= b.expires
                         {
                             return Err(Error::Stale);
@@ -305,7 +306,7 @@ impl Engine<'_> {
         }
         match self.verify(&b.nonce) {
             Ok(mut readback) => {
-                readback.error = report.error;
+                readback.error = report.error.or(readback.error);
                 Ok(readback)
             }
             Err(e) => {

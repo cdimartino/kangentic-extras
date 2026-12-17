@@ -150,7 +150,10 @@ impl Engine<'_> {
             let folder = &project.local_folder;
             let dir = Dir::open(folder)?;
             dir.destination()?;
-            if dir.id()? == body.state_id
+            if body
+                .sources
+                .contains_key(&folder.join(self.adapter.filename()))
+                || dir.id()? == body.state_id
                 || store.projects().iter().any(|p| {
                     p.id != project.id && p.local_folder.canonicalize().is_ok_and(|p| p == *folder)
                 })

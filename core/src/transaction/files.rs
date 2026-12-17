@@ -174,16 +174,18 @@ impl Dir {
         content: Option<&[u8]>,
         mode: u32,
         absent: bool,
-        guard: impl FnOnce(Option<Id>) -> Result<()>,
+        guard: impl FnOnce(Option<Id>, &dyn Fn() -> Result<()>) -> Result<()>,
     ) -> Result<()> {
         if let Some(bytes) = content {
             let id = self.write(temp, bytes, mode)?;
             let result = (|| {
-                let (stamp, read) = self.read(temp)?.ok_or(Error::Stale)?;
-                if id != stamp.id || read != bytes || stamp.mode != mode {
-                    return Err(Error::Stale);
-                }
-                guard(Some(id))?;
+                guard(Some(id), &|| {
+                    let (stamp, read) = self.read(temp)?.ok_or(Error::Stale)?;
+                    if id != stamp.id || read != bytes || stamp.mode != mode {
+                        return Err(Error::Stale);
+                    }
+                    Ok(())
+                })?;
                 if absent {
                     io(fs::renameat_with(
                         &self.0,
@@ -205,7 +207,7 @@ impl Dir {
             }
             result?;
         } else {
-            guard(None)?;
+            guard(None, &|| Ok(()))?;
             io(fs::unlinkat(&self.0, name, AtFlags::empty()))?;
         }
         io(self.0.sync_all())
