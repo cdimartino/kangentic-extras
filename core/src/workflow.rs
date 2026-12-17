@@ -474,7 +474,20 @@ pub fn compose(
             }
         }
     }
-    if live && !managed_versions.contains(&0) {
+    // Removal cannot claim a wait that already matched before installation.
+    // A layer gate without its prompts would survive removal of the layer.
+    if live && managed_versions.contains(&0) {
+        let inventory = inv.ok_or(Error::Blocked)?;
+        if [1, 5].iter().any(|&idx| {
+            inventory
+                .columns
+                .get(&route[idx].column.id)
+                .and_then(|row| row.get("wait"))
+                .is_some_and(|wait| wait == "plannotator")
+        }) {
+            return Err(Error::Conflict);
+        }
+    } else if live {
         let inventory = inv.ok_or(Error::Blocked)?;
         let gate = if managed_versions.contains(&2) {
             "plannotator"

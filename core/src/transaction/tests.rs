@@ -781,3 +781,18 @@ fn signed_group_survives_replacement_and_restore() {
     check();
     assert_eq!(fs::read(&path).unwrap(), b"{}");
 }
+
+#[test]
+fn orphan_approval_wait_blocks_layer_before_writes() {
+    for id in ["1", "5"] {
+        let f = Fixture::new(true);
+        let original = encode(&json!({"columns":[{"id":id,"wait":"plannotator"}]})).unwrap();
+        fs::write(f.file("a"), &original).unwrap();
+        assert!(matches!(
+            f.engine().plan(f.edit(), 20),
+            Err(Error::Conflict)
+        ));
+        assert_eq!(fs::read(f.file("a")).unwrap(), original);
+        assert_eq!(fs::read_dir(&f.state).unwrap().count(), 0);
+    }
+}
