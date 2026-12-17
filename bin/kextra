@@ -1,0 +1,91 @@
+#!/usr/bin/env ruby
+# frozen_string_literal: true
+
+require 'optparse'
+require_relative '../lib/extras'
+require_relative '../lib/menu'
+
+begin
+  data = ENV['KANGENTIC_DATA'] || if RUBY_PLATFORM.include?('darwin')
+                                   '~/Library/Application Support/kangentic'
+                                 else
+                                   File.join(ENV.fetch('XDG_CONFIG_HOME', '~/.config'), 'kangentic')
+                                 end
+  names = []
+  all = apply = false
+  label = group = mapping = nil
+  settings = {}
+  parser = OptionParser.new do |p|
+    p.banner = <<~HELP
+      Usage: bin/kextra [configure | list | prompts | set] [options]
+        configure   Guided setup (default). Press Enter to cancel.
+        list        Show active work columns for registered boards.
+        prompts     Install or refresh the bundled board review.
+        set         Change selected work column settings.
+      Preview by default. Quit Kangentic before applying changes.
+    HELP
+    p.on('--data DIR', 'Kangentic data folder containing index.db') { |v| data = v }
+    p.on('--board NAME', 'Exact board name (repeatable)') { |v| names << v }
+    p.on('--all', 'Select every registered board') { all = true }
+    p.on('--column NAME', 'One exact work column name across boards') { |v| label = v }
+    p.on('--map FILE', 'Private JSON mapping for different column names') { |v| mapping = v }
+    p.on('--group NAME', 'Key in the mapping file') { |v| group = v }
+    p.on('--set FIELD=VALUE', 'autoSpawn, handoffContext or maxAgents (repeatable)') do |v|
+      key, raw = v.split('=', 2)
+      raise 'Expected FIELD=VALUE' unless raw
+      settings[key] = Extras.setting(key, raw)
+    end
+    p.on('--apply', 'Write the previewed changes and back up originals') { apply = true }
+    p.on('-h', '--help') { puts p; exit }
+  end
+  parser.parse!
+  cmd = ARGV.shift || 'configure'
+  raise parser.to_s unless ARGV.empty? && %w[configure list prompts set].include?(cmd)
+  raise 'Choose either --all or --board' if all && !names.empty?
+  raise 'Column options require set' if cmd != 'set' && (label || mapping || group || !settings.empty?)
+  raise 'Use the menu to select boards and confirm' if cmd == 'configure' && (all || apply || !names.empty?)
+  raise 'List is read-only' if cmd == 'list' && apply
+  boards = Extras.boards(File.expand_path(data))
+  raise 'No registered boards found' if boards.empty?
+  if cmd == 'configure'
+    Extras::Menu.new(boards).run
+    exit
+  end
+  if mapping || group
+    raise 'Use --map and --group together without --column, --all or --board' unless mapping && group && !label && !all && names.empty?
+    targets = Extras.parse(File.read(mapping))[group]
+    raise 'Expected a group of board names mapped to column names' unless targets.is_a?(Hash) && targets.values.all?(String)
+    names = targets.keys
+  end
+  raise 'Select --board NAME or --all' if !all && names.empty? && cmd != 'list'
+  unless names.empty?
+    boards = names.uniq.map do |name|
+      matches = boards.select { |board| board.name == name }
+      raise "Unknown or ambiguous board: #{Extras.text(name)}" unless matches.one?
+      matches.first
+    end
+  end
+  if cmd == 'list'
+    boards.each do |board|
+      puts Extras.text(board.name)
+      board.columns.each { |col| puts "  #{Extras.text(col[:name])}  #{col[:settings].to_json}" }
+    end
+    exit
+  end
+  raise 'Select a column and at least one --set FIELD=VALUE' if cmd == 'set' && (!(targets || label) || settings.empty?)
+  edits = boards.map do |board|
+    edit = Extras::Edit.new(board)
+    if cmd == 'prompts'
+      edit.prompt
+    else
+      edit.set(label || targets.fetch(board.name), settings)
+    end
+    edit
+  end
+  Extras.finish(edits, apply: apply)
+rescue Errno::EPIPE
+  exit 0
+rescue StandardError => e
+  warn "Stopped: #{Extras.text(e.message)}"
+  exit 1
+end

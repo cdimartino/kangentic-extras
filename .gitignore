@@ -1,0 +1,17 @@
+# Publish only reviewed library files. Deliberately ignore new files by default.
+*
+!/.gitignore
+!/README.md
+!/LICENSE
+!/DESIGN.md
+!/bin/
+!/bin/kextra
+!/prompts/
+!/prompts/board-health.md
+!/examples/
+!/examples/board-groups.example.json
+!/test/
+!/test/kextra_test.rb
+!/lib/
+!/lib/extras.rb
+!/lib/menu.rb
