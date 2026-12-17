@@ -112,14 +112,23 @@ pub fn complete_proposal(text: &str, markdown_end: Option<&str>) -> bool {
         if line.contains("<proposed_plan>") || line.contains("</proposed_plan>") || line == last {
             return false;
         }
-        let trimmed = line.trim();
-        if let Some(marker) = fence {
-            if trimmed == marker {
+        let trimmed = line.trim_start_matches(' ');
+        let fence_position = line.len() - trimmed.len() <= 3;
+        if let Some((marker, width)) = fence {
+            let tail = trimmed.trim_start_matches(marker);
+            if fence_position
+                && trimmed.len() - tail.len() >= width
+                && tail.trim_matches([' ', '\t']).is_empty()
+            {
                 fence = None;
             }
-        } else if trimmed.starts_with("```") || trimmed.starts_with("~~~") {
-            fence = Some(&trimmed[..3]);
-        } else if !trimmed.is_empty() {
+        } else if fence_position
+            && let Some(marker @ ('`' | '~')) = trimmed.chars().next()
+            && let width = trimmed.len() - trimmed.trim_start_matches(marker).len()
+            && width >= 3
+        {
+            fence = Some((marker, width));
+        } else if !trimmed.trim().is_empty() {
             content = true;
         }
     }
@@ -221,10 +230,6 @@ pub fn planning<'a>(live: Live, p: Planning<'a>) -> PlanAction<'a> {
     if p.receipt.is_some() && !matches!(decision, Some(Decision::Approve | Decision::Changes)) {
         return Hold;
     }
-    if decision == Some(Decision::Changes) {
-        return if p.retry { Hold } else { RevisePrivately(q) };
-    }
-    let mut ready = Hold;
     if live.mode == Mode::Plannotator {
         if p.uncertain_write {
             return ReconcileReview;
@@ -234,6 +239,13 @@ pub fn planning<'a>(live: Live, p: Planning<'a>) -> PlanAction<'a> {
             Connection::ReadFailed { retries: 0..=1 } => return RetryRead,
             _ => return ReconcileReview,
         }
+    }
+    // A private decision can outlive the browser, but never its project binding.
+    if decision == Some(Decision::Changes) {
+        return if p.retry { Hold } else { RevisePrivately(q) };
+    }
+    let mut ready = Hold;
+    if live.mode == Mode::Plannotator {
         if !p.tooling {
             return RetryLocalTool;
         }
@@ -356,6 +368,11 @@ pub struct Deferred<'a> {
 }
 
 #[derive(Clone, Copy)]
+pub struct RequiredCheck<'a> {
+    pub command: &'a str,
+    pub reports_count: bool,
+}
+#[derive(Clone, Copy)]
 pub struct ResultRecord<'a> {
     pub command: &'a str,
     pub outcome: Checks,
@@ -376,7 +393,7 @@ pub struct Tests<'a> {
 pub struct Evidence<'a> {
     pub current: Revision<'a>,
     /// Independently resolved from the current project's required checks.
-    pub required: &'a [&'a str],
+    pub required: &'a [RequiredCheck<'a>],
     pub work: Work<'a>,
     pub review: Option<Review<'a>>,
     pub tests: Option<Tests<'a>>,
@@ -421,20 +438,24 @@ impl Evidence<'_> {
                     && t.clean
                     && t.prerequisites_verified
                     && !self.required.is_empty()
-                    && valid(self.required)
                     && self.required.len() == t.results.len()
-                    && self.required.iter().enumerate().all(|(i, command)| {
-                        !self.required[..i].contains(command)
+                    && self.required.iter().enumerate().all(|(i, check)| {
+                        valid(&[check.command])
+                            && !self.required[..i]
+                                .iter()
+                                .any(|prev| prev.command == check.command)
                             && t.results.iter().any(|r| {
-                                r.command == *command
+                                r.command == check.command
+                                    && (!check.reports_count || r.count.is_some())
                                     && r.outcome == Checks::Passed
                                     && r.skipped == 0
                                     && r.count != Some(0)
                             })
                     })
-                    && t.exclusions
-                        .iter()
-                        .all(|&(name, why)| valid(&[name, why]) && !self.required.contains(&name))
+                    && t.exclusions.iter().all(|&(name, why)| {
+                        valid(&[name, why])
+                            && !self.required.iter().any(|check| check.command == name)
+                    })
                     && valid(&[t.evidence, t.risks])
             })
     }

@@ -1,14 +1,38 @@
 use kextra_core::policy::*;
 const PLAN: &str = "<proposed_plan>\nImplement scoped changes.\n</proposed_plan>";
-const REQUIRED: &[&str] = &[
-    "cargo build --workspace --locked",
-    "cargo fmt --all -- --check",
-    "cargo clippy --workspace --all-targets --locked -- -D warnings",
-    "cargo test --workspace --locked",
-    "python3 test/contract.py target/debug/kextra --validate",
-    "ruby test/kextra_test.rb",
-    "security",
-    "privacy",
+const REQUIRED: &[RequiredCheck] = &[
+    RequiredCheck {
+        command: "cargo build --workspace --locked",
+        reports_count: false,
+    },
+    RequiredCheck {
+        command: "cargo fmt --all -- --check",
+        reports_count: false,
+    },
+    RequiredCheck {
+        command: "cargo clippy --workspace --all-targets --locked -- -D warnings",
+        reports_count: false,
+    },
+    RequiredCheck {
+        command: "cargo test --workspace --locked",
+        reports_count: true,
+    },
+    RequiredCheck {
+        command: "python3 test/contract.py target/debug/kextra --validate",
+        reports_count: true,
+    },
+    RequiredCheck {
+        command: "ruby test/kextra_test.rb",
+        reports_count: true,
+    },
+    RequiredCheck {
+        command: "security",
+        reports_count: false,
+    },
+    RequiredCheck {
+        command: "privacy",
+        reports_count: false,
+    },
 ];
 const RESULTS: [ResultRecord; 8] = {
     let mut rows = [ResultRecord {
@@ -19,7 +43,7 @@ const RESULTS: [ResultRecord; 8] = {
     }; 8];
     let mut i = 0;
     while i < rows.len() {
-        rows[i].command = REQUIRED[i];
+        rows[i].command = REQUIRED[i].command;
         i += 1;
     }
     rows[3].count = Some(12);
@@ -135,6 +159,43 @@ fn private_plan_revisions() {
             }
         ),
         OpenPrivate(q)
+    );
+    let feedback = Planning {
+        receipt: Some(Receipt {
+            decision: Decision::Changes,
+            ..approval(q)
+        }),
+        ..p
+    };
+    assert_eq!(
+        planning(
+            l,
+            Planning {
+                uncertain_write: true,
+                ..feedback
+            }
+        ),
+        ReconcileReview
+    );
+    assert_eq!(
+        planning(
+            l,
+            Planning {
+                connection: Connection::Stale,
+                ..feedback
+            }
+        ),
+        ReconcileReview
+    );
+    assert_eq!(
+        planning(
+            l,
+            Planning {
+                retry: true,
+                ..feedback
+            }
+        ),
+        Hold
     );
     for stale in [
         Proposal { visit: "old", ..q },
@@ -761,6 +822,10 @@ fn only_current_independent_findings_can_return_work() {
 #[test]
 fn completion_requires_a_real_final_line() {
     let marker = Some("PROPOSAL_READY");
+    assert!(complete_proposal(
+        "# Plan\n````text\n```\n`````\nPROPOSAL_READY",
+        marker
+    ));
     for good in [PLAN, "# Plan\nDo the scoped work.\nPROPOSAL_READY\r\n"] {
         assert!(complete_proposal(good, marker));
     }
@@ -771,6 +836,8 @@ fn completion_requires_a_real_final_line() {
         "draft\nPROPOSAL_READY\n\n",
         "draft\n PROPOSAL_READY",
         "example\n```\nPROPOSAL_READY",
+        "# Plan\n````text\n```\nPROPOSAL_READY",
+        "# Plan\n~~~\n    ~~~\nPROPOSAL_READY",
         "<proposed_plan>\npartial\nPROPOSAL_READY",
         "<proposed_plan>\n</proposed_plan>",
         "example\n<proposed_plan>\ntext\n</proposed_plan>",
@@ -836,6 +903,10 @@ fn required_results_and_review_findings_are_bound_to_this_revision() {
         },
         ResultRecord {
             skipped: 1,
+            ..RESULTS[4]
+        },
+        ResultRecord {
+            count: None,
             ..RESULTS[4]
         },
         ResultRecord {
