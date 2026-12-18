@@ -23,6 +23,20 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Action {
+    /// Serve MCP over stdin/stdout for a closed snapshot
+    Mcp {
+        #[arg(long)]
+        state: PathBuf,
+        /// Parent directory containing registered board folders
+        #[arg(long)]
+        root: PathBuf,
+        #[arg(long)]
+        config: Option<PathBuf>,
+        #[arg(long)]
+        write: bool,
+        #[arg(long)]
+        closed: bool,
+    },
     /// List active work columns
     List {
         #[arg(long, conflicts_with = "all")]
@@ -177,6 +191,32 @@ fn main() -> ExitCode {
         .take_while(|s| s != "--")
         .any(|s| s == "--agent" || s == "--json");
     let result = match Cli::try_parse() {
+        Ok(Cli {
+            data,
+            command:
+                Action::Mcp {
+                    state,
+                    root,
+                    config,
+                    write,
+                    closed,
+                },
+            ..
+        }) => {
+            let Some(data) = data else {
+                return ExitCode::from(2);
+            };
+            return match kextra_core::transaction::mcp::serve(
+                &data,
+                &state,
+                &root,
+                config.as_deref(),
+                write && closed,
+            ) {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(_) => ExitCode::FAILURE,
+            };
+        }
         Ok(cli) => run(cli, machine),
         Err(e) if e.kind() == clap::error::ErrorKind::DisplayHelp => {
             if !machine {

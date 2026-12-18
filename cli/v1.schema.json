@@ -101,6 +101,7 @@
             "properties": {
               "name": {
                 "enum": [
+                  "mcp",
                   "list",
                   "inspect",
                   "diff",

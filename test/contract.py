@@ -92,7 +92,7 @@ class Contract(unittest.TestCase):
 
     def test_help_selection_and_paths(self):
         help_data = self.response("--help")["help"]
-        self.assertEqual([c["name"] for c in help_data["commands"]], ["list", "inspect", "diff", "configure", "audit", "copy", "set", "prompts", "plan", "remove-layer", "rollback", "apply", "verify"])
+        self.assertEqual([c["name"] for c in help_data["commands"]], ["mcp", "list", "inspect", "diff", "configure", "audit", "copy", "set", "prompts", "plan", "remove-layer", "rollback", "apply", "verify"])
         self.assertIn("--data", help_data["options"])
         self.assertEqual(self.response("list", "--bad", status=2)["error"], "usage")
         self.assertEqual(self.response("list", "--all", "--board", "Sample API",

@@ -3,6 +3,7 @@
 mod build;
 mod engine;
 mod files;
+pub mod mcp;
 mod patch;
 #[cfg(test)]
 mod tests;

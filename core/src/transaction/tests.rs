@@ -796,3 +796,120 @@ fn orphan_approval_wait_blocks_layer_before_writes() {
         assert_eq!(fs::read_dir(&f.state).unwrap().count(), 0);
     }
 }
+
+// Exercise the actual stdio dispatcher with the test-only adapter. No trust
+// key, live inventory or clock override is exposed by the executable.
+impl Fixture {
+    fn rpc(&self, name: &str, mut args: Value) -> Value {
+        args["version"] = json!(1);
+        let frames = [
+            json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"test","version":"1"}}}),
+            json!({"jsonrpc":"2.0","method":"notifications/initialized"}),
+            json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":name,"arguments":args}}),
+        ];
+        let mut input = Vec::new();
+        for frame in frames {
+            input.extend(encode(&frame).unwrap());
+            input.push(b'\n');
+        }
+        let mut output = vec![];
+        mcp::Server {
+            engine: self.engine(),
+            root: &self.data,
+            config: None,
+            writes: true,
+        }
+        .run(input.as_slice(), &mut output)
+        .unwrap();
+        let text = String::from_utf8(output).unwrap();
+        for private in [
+            "signature",
+            "nonce",
+            "kextra:begin",
+            self.data.to_str().unwrap(),
+            "canary",
+        ] {
+            assert!(!text.contains(private));
+        }
+        let result: Value = serde_json::from_str(text.lines().nth(1).unwrap()).unwrap();
+        assert!(
+            result["result"]["structuredContent"].is_object(),
+            "{result}"
+        );
+        result["result"]["structuredContent"].clone()
+    }
+    fn submit(&self, name: &str, r: &Receipt) -> Value {
+        fs::write(self.state.join("approved.json"), encode(r).unwrap()).unwrap();
+        chmod(&self.state.join("approved.json"), 0o600);
+        self.rpc(name, json!({"digest":r.plan.digest}))
+    }
+    fn scoped_delivery(&self) -> Action {
+        let Action::Apply(mut edit) = self.edit() else {
+            unreachable!()
+        };
+        edit.scope = Scope::Boards(vec!["a".into()]);
+        Action::Apply(edit)
+    }
+}
+
+#[test]
+fn mcp_independent_delivery_and_recovery() {
+    for (tool, operation) in [
+        ("remove_layer", Action::RemoveLayer as fn(String) -> Action),
+        ("rollback", Action::Rollback),
+    ] {
+        let f = Fixture::new(true);
+        let r = f.sign(f.scoped_delivery());
+        assert_eq!(f.submit(tool, &r)["error"], "approval");
+        let result = f.submit("apply", &r);
+        assert_eq!(result["completed"], 1, "{result}");
+        assert!(!f.file("b").exists());
+        assert_eq!(f.submit("apply", &r)["error"], "replay");
+        let run = result["run"].as_str().unwrap();
+        let check = f.rpc("verify", json!({"run":run}));
+        assert_eq!(check["persisted"], json!(["verified"]));
+        assert_eq!(check["effective"], json!(["pending_reload"]));
+        let summary = f.rpc(&format!("plan_{tool}"), json!({"expires":20,"run":run}));
+        assert_eq!(summary["unchanged"], false, "{summary}");
+        let recovery = f.sign(operation(run.into()));
+        assert_eq!(f.submit("apply", &recovery)["error"], "approval");
+        assert_eq!(f.submit(tool, &recovery)["completed"], 1);
+        assert_eq!(f.submit(tool, &recovery)["error"], "replay");
+        if tool == "rollback" {
+            assert!(!f.file("a").exists())
+        } else {
+            let data = fs::read_to_string(f.file("a")).unwrap();
+            assert!(!data.contains(LAYER));
+            assert!(data.contains("astra-delivery@1"));
+        }
+    }
+}
+
+#[test]
+fn mcp_rejects_changed_authority_target_and_state() {
+    let f = Fixture::new(true);
+    let broad = f.sign(f.edit());
+    assert_eq!(f.submit("apply", &broad)["error"], "storage");
+    let sign = || f.sign(f.scoped_delivery());
+    let mut forged = sign();
+    forged.signature = "0".repeat(128);
+    assert_eq!(f.submit("apply", &forged)["error"], "approval");
+    let mut swapped = sign();
+    swapped.plan.body.targets[0].path = f.file("b");
+    assert_eq!(f.submit("apply", &swapped)["error"], "approval");
+    let r = sign();
+    assert_eq!(
+        f.rpc("apply", json!({"digest":r.plan.digest}))["error"],
+        "approval"
+    );
+    f.time.set(20);
+    assert_eq!(f.submit("apply", &r)["error"], "approval");
+    f.time.set(11);
+    f.supported.set(false);
+    assert_eq!(f.submit("apply", &r)["error"], "blocked");
+    f.supported.set(true);
+    assert!(!f.file("a").exists() && !f.file("b").exists());
+    fs::write(f.file("a"), br#"{"keep":"canary"}"#).unwrap();
+    assert_eq!(f.submit("apply", &r)["error"], "stale");
+    assert_eq!(fs::read(f.file("a")).unwrap(), br#"{"keep":"canary"}"#);
+}
