@@ -31,6 +31,12 @@ pub enum Error {
     Recovery,
     #[error("Resolve preview blockers before applying")]
     Blocked,
+    #[error("Removal violates policy on board {board} column {column} field {field}")]
+    RemovalPolicy {
+        board: String,
+        column: String,
+        field: String,
+    },
     #[error("Invalid arguments or missing home directory")]
     Usage,
     #[error("Profile inheritance cycle: {0}")]

@@ -254,6 +254,31 @@ fn folder(board: &Board) -> Result<PathBuf> {
     }
     Ok(real)
 }
+/// Audit the rendered inverse against the same snapshot used for composition.
+/// Deleted overrides inherit the column setting, just as in a forward preview.
+pub(crate) fn audit_removal(board: &Board, policy: &Rules, local: &Value) -> Result<()> {
+    let restored = overrides(local)?;
+    for (label, fields) in policy {
+        let column = board.column(label)?;
+        let defaults = json!(column.settings);
+        for (field, required) in fields {
+            if restored
+                .get(&column.id)
+                .and_then(|row| row.get(field))
+                .unwrap_or(&defaults[field])
+                != required
+            {
+                return Err(Error::RemovalPolicy {
+                    board: board.project.id.clone(),
+                    column: column.id.clone(),
+                    field: field.clone(),
+                });
+            }
+        }
+    }
+    Ok(())
+}
+
 pub(crate) fn overrides(local: &Value) -> Result<Rules> {
     let mut rows = Rules::new();
     if let Some(cols) = local.get("columns") {
@@ -289,7 +314,10 @@ pub(crate) fn compose(
     read: impl FnMut(&str, &std::path::Path) -> Result<Value>,
 ) -> Result<Vec<Preview>> {
     let resolved = definitions::resolve(&request.operation)?;
-    compose_resolved(store, request, &resolved, live, read)
+    Ok(compose_resolved(store, request, &resolved, live, read)?
+        .into_iter()
+        .map(|(_, report)| report)
+        .collect())
 }
 
 pub(crate) fn compose_resolved(
@@ -298,7 +326,7 @@ pub(crate) fn compose_resolved(
     resolved: &definitions::Resolved,
     live: bool,
     mut read: impl FnMut(&str, &std::path::Path) -> Result<Value>,
-) -> Result<Vec<Preview>> {
+) -> Result<Vec<(Board, Preview)>> {
     let config = &request.config;
     config.validate()?;
     let names: BTreeSet<_> = match &request.selection {
@@ -463,7 +491,7 @@ pub(crate) fn compose_resolved(
                 plan.audit(board.column(label)?, k, v);
             }
         }
-        reports.push(plan.finish());
+        reports.push((board, plan.finish()));
     }
     Ok(reports)
 }

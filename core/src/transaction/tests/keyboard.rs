@@ -481,3 +481,119 @@ fn combined_local_and_delivery_removal_keeps_astra() {
             .any(|c| c["id"] == "3" && c.get("maxAgents").is_none() && c["autoSpawn"] == true)
     );
 }
+
+fn snapshot(dir: &Path) -> std::collections::BTreeMap<PathBuf, Vec<u8>> {
+    let mut files = std::collections::BTreeMap::new();
+    for entry in fs::read_dir(dir).unwrap() {
+        let path = entry.unwrap().path();
+        if path.is_dir() {
+            files.extend(snapshot(&path));
+            files.insert(path, vec![]);
+        } else {
+            files.insert(path.clone(), fs::read(path).unwrap());
+        }
+    }
+    files
+}
+
+#[test]
+fn removal_policy_checks_effective_settings_before_review() {
+    for case in ["inherited", "explicit", "automatic", "mixed", "permitted"] {
+        let f = Fixture::new(false);
+        let dir = local_layer(&f);
+        let field = if case == "automatic" {
+            super::Connection::open(f.data.join("projects/a.db"))
+                .unwrap()
+                .execute_batch("UPDATE swimlanes SET auto_spawn=1 WHERE id='3'")
+                .unwrap();
+            let file = dir.join("notes.json");
+            let mut layer: Value = config::read(&file).unwrap();
+            layer["operations"][0] =
+                json!({"op":"set","column":"Code Review","field":"autoSpawn","value":false});
+            fs::write(file, layer.to_string()).unwrap();
+            "autoSpawn"
+        } else {
+            "maxAgents"
+        };
+        if case == "explicit" {
+            fs::write(f.file("a"), br#"{"columns":[{"id":"3","maxAgents":2}]}"#).unwrap();
+        }
+        if matches!(case, "mixed" | "permitted") {
+            super::Connection::open(f.data.join("projects/a.db"))
+                .unwrap()
+                .execute_batch("UPDATE swimlanes SET max_agents=1 WHERE id='3'")
+                .unwrap();
+        }
+        let policy = f.data.join("policy.json");
+        let required = if case == "automatic" {
+            json!(false)
+        } else {
+            json!(1)
+        };
+        fs::write(
+            &policy,
+            json!({"version":1,"policy":{"Code Review":{(field):required}}}).to_string(),
+        )
+        .unwrap();
+        let mut w = Wizard::new(&f.data, Some(policy), Some(&f.state)).unwrap();
+        w.draft.directory = Some(dir);
+        w.transactions = Some(&f);
+        keys(
+            &mut w,
+            if case == "mixed" {
+                "4\n2\n0\n1\n4\n"
+            } else {
+                "4\n2\n2\n1\n4\n"
+            },
+        );
+        approve(&f, &mut w);
+        keys(&mut w, "APPLY\nv");
+        let report = w.report.as_ref().unwrap();
+        assert!(!report.failed());
+        let action = tx::Action::RemoveLayer(report.run.clone());
+        let before = snapshot(&f.data);
+        if case == "permitted" {
+            f.engine().plan(action, 20).unwrap();
+            keys(&mut w, "l");
+            commit_and_verify(&f, &mut w);
+            assert_eq!(config::read::<Value>(&f.file("a")).unwrap(), json!({}));
+            continue;
+        }
+        assert!(
+            matches!(
+                f.engine().plan(action.clone(), 20),
+                Err(Error::RemovalPolicy { .. })
+            ),
+            "{case}"
+        );
+        // A signed request for the inverse must still fail policy during rebuild.
+        // Rollback remains separately available and supplies a fresh nonce.
+        let mut body = f
+            .engine()
+            .plan(tx::Action::Rollback(report.run.clone()), 20)
+            .unwrap()
+            .body;
+        body.action = action;
+        let plan = tx::Plan::new(body).unwrap();
+        let signature = super::hex(
+            f.key
+                .sign(format!("kextra-human-v1:{}", plan.digest()).as_bytes())
+                .as_ref(),
+        );
+        assert!(matches!(
+            f.engine().apply(&tx::Receipt { plan, signature }),
+            Err(Error::RemovalPolicy { .. })
+        ));
+        keys(&mut w, "l");
+        let board = if case == "mixed" { "b" } else { "a" };
+        assert!(
+            w.lines
+                .iter()
+                .any(|line| line.contains(&format!("board {board} ")) && line.contains(field)),
+            "{:?}",
+            w.lines
+        );
+        assert!(w.plan.is_none());
+        assert_eq!(snapshot(&f.data), before);
+    }
+}

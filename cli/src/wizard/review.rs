@@ -242,6 +242,7 @@ pub fn prepare(w: &super::Wizard, action: Action) -> Result<Screen> {
                     plan = Some(batch.plan);
                 }
             }
+            Err(e @ Error::RemovalPolicy { .. }) => lines.push(format!("Blocked / {e}")),
             Err(e) if request.is_some() => lines.push(format!("Blocked / {e}")),
             Err(e) => return Err(e),
         }

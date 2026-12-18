@@ -220,7 +220,7 @@ impl Engine<'_> {
                 return Err(Error::Recovery);
             }
         }
-        for (i, mut report) in reports.into_iter().enumerate() {
+        for (i, (board, mut report)) in reports.into_iter().enumerate() {
             let t = &mut body.targets[i];
             if t.board != report.board_id || !report.blockers.is_empty() {
                 return Err(Error::Blocked);
@@ -277,6 +277,14 @@ impl Engine<'_> {
             t.after = bytes.as_deref().map(hash);
             t.preview = json!(report);
             patch::verify(&t.preview, bytes.as_deref())?;
+            if applied.is_some() && !request.config.policy.is_empty() {
+                let restored = bytes
+                    .as_deref()
+                    .map(config::parse)
+                    .transpose()?
+                    .unwrap_or_else(|| json!({}));
+                preview::audit_removal(&board, &request.config.policy, &restored)?;
+            }
             outputs.push(bytes);
         }
         body.validate_sources()?;

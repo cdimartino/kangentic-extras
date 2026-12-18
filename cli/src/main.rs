@@ -335,7 +335,11 @@ fn main() -> ExitCode {
                 use std::io::Write;
                 let _ = writeln!(std::io::stderr(), "{}", clean(&err.to_string()));
             }
-            (json!({"error":err}), err.status())
+            let public = match err {
+                Error::RemovalPolicy { .. } => Error::Blocked,
+                other => other,
+            };
+            (json!({"error":public}), public.status())
         }
     };
     if machine {

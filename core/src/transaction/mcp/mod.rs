@@ -165,6 +165,7 @@ impl Server<'_> {
                 }
                 let mut body = match self.call(name, args, monitor) {
                     Ok(v) => v,
+                    Err(Error::RemovalPolicy { .. }) => json!({"error":"blocked"}),
                     Err(Error::Cycle(_)) => json!({"error":"cycle"}),
                     Err(e) => json!({"error":e}),
                 };
