@@ -30,6 +30,8 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Action {
+    /// List bundled and private configuration definitions
+    Definitions,
     /// Assess closed snapshots. Repeat only for a bounded number of foreground polls.
     Health {
         board: String,
@@ -137,6 +139,31 @@ fn clean(s: &str) -> String {
 }
 
 fn run(cli: Cli, machine: bool) -> Result<Value> {
+    if matches!(cli.command, Action::Definitions) {
+        use kextra_core::transaction::definitions;
+        let items = definitions::choices(definitions::directory()?.as_deref())?;
+        if !machine {
+            for item in &items {
+                let option = if item.base {
+                    format!("--preset {}@{}", item.id, item.version)
+                } else {
+                    format!("--layer {}", item.id)
+                };
+                let origin = if item.local { "local" } else { "bundled" };
+                let dependencies = if item.requires.is_empty() {
+                    String::new()
+                } else {
+                    format!(" / requires {}", item.requires.join(", "))
+                };
+                println!(
+                    "{option}  {} @{} ({origin}){dependencies}",
+                    clean(&item.description),
+                    item.version
+                );
+            }
+        }
+        return Ok(json!({"definitions":items}));
+    }
     let var = |key| env::var_os(key).map(PathBuf::from);
     let dir = data_dir(
         cli.data,

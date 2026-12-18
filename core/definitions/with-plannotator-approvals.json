@@ -1,0 +1,7 @@
+{
+  "format": 1,
+  "id": "with-plannotator-approvals",
+  "version": 1,
+  "description": "With Plannotator approvals",
+  "operations": [{ "op": "plannotator" }]
+}

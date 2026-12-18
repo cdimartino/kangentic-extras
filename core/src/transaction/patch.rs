@@ -23,13 +23,30 @@ pub(super) fn render(
                 rows.push(json!({"id":change.target}));
                 rows.len() - 1
             });
+        if prompt && change.delete && baseline.is_some() {
+            rows.remove(idx);
+            continue;
+        }
         let row = rows[idx].as_object_mut().ok_or(Error::Invalid)?;
-        if prompt && change.target == "kextra-board-health" && change.source == "board-health" {
+        if prompt
+            && change.proposed["id"] == change.target
+            && (change.target == "kextra-board-health"
+                || change.target.starts_with("kextra-local-"))
+        {
             for k in ["name", "message"] {
-                row.insert(k.into(), change.proposed[k].clone());
+                if let Some(v) = change.proposed.get(k) {
+                    row.insert(k.into(), v.clone());
+                } else {
+                    row.remove(k);
+                }
             }
         } else if config::setting(&change.field, &change.proposed).is_ok() && !change.delete {
             row.insert(change.field.clone(), change.proposed.clone());
+        } else if change.delete
+            && baseline.is_some()
+            && config::setting(&change.field, &change.proposed).is_ok()
+        {
+            row.remove(&change.field);
         } else if workflow && !prompt {
             let old = row.get(&change.field).and_then(Value::as_str).unwrap_or("");
             let value = if crate::workflow::surface(&change.field) {
@@ -59,7 +76,18 @@ pub(super) fn render(
             return Err(Error::Blocked);
         }
     }
-    if let Some(original) = baseline {
+    if let Some(original) = baseline
+        && original.get("prompts").is_none()
+        && local["prompts"].as_array().is_some_and(Vec::is_empty)
+    {
+        local
+            .as_object_mut()
+            .ok_or(Error::Invalid)?
+            .remove("prompts");
+    }
+    if let Some(original) = baseline
+        && changes.iter().any(|c| c.field != "prompts")
+    {
         let prior = original["columns"].as_array();
         let rows = local["columns"].as_array_mut().ok_or(Error::Invalid)?;
         // Removing the last owned field must not create an empty override.
@@ -113,11 +141,13 @@ pub(super) fn verify(preview: &Value, bytes: Option<&[u8]>) -> Result<()> {
             .as_array()
             .and_then(|rows| rows.iter().find(|r| r["id"] == change.target));
         let actual = row.and_then(|r| r.get(&change.field));
-        let matches = if prompt {
+        let matches = if prompt && change.delete {
+            row.is_none()
+        } else if prompt {
             row.is_some_and(|r| {
                 ["id", "name", "message"]
                     .iter()
-                    .all(|k| r[*k] == change.proposed[*k])
+                    .all(|k| r.get(*k) == change.proposed.get(*k))
             })
         } else if crate::workflow::surface(&change.field) {
             let text = actual.and_then(Value::as_str).unwrap_or_default();

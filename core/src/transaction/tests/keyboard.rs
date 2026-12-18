@@ -346,3 +346,138 @@ fn post_write_failures_preserve_recovery_after_cleanup() {
         }
     }
 }
+
+fn local_layer(f: &Fixture) -> PathBuf {
+    let path = f.data.join("layers");
+    fs::create_dir(&path).unwrap();
+    super::chmod(&path, 0o700);
+    let sample = include_str!("../../../../examples/review-notes.json")
+        .replace("\"Review\"", "\"Code Review\"");
+    fs::write(path.join("notes.json"), sample).unwrap();
+    path
+}
+fn local_preview<'a>(f: &'a Fixture, dir: &Path) -> Wizard<'a> {
+    let mut w = Wizard::new(&f.data, None, Some(&f.state)).unwrap();
+    w.draft.directory = Some(dir.into());
+    w.transactions = Some(f);
+    keys(&mut w, "4\n2\n2\n1\n");
+    assert!(w.page.choices[3].contains("review-notes"));
+    keys(&mut w, "4\n");
+    assert_eq!(w.page.step, Step::Preview);
+    assert!(w.lines.iter().any(|s| s.contains("review-notes@1")));
+    assert!(w.lines.iter().any(|s| s.contains("board-health@1")));
+    w
+}
+
+#[test]
+fn local_definition_signed_install_remove_and_undo() {
+    for remove in [true, false] {
+        let f = Fixture::new(false);
+        let dir = local_layer(&f);
+        let original = br#"{"keep":"custom","prompts":[
+            {"id":"kextra-board-health","name":"old","other":true}
+        ]}"#;
+        fs::write(f.file("a"), original).unwrap();
+        let mut w = local_preview(&f, &dir);
+        let plan = w.plan.as_ref().unwrap();
+        let reference = f
+            .engine()
+            .plan(
+                tx::Action::Apply(tx::Edit {
+                    scope: tx::Scope::Boards(vec!["a".into()]),
+                    operation: super::Operation::Configure(super::Configure {
+                        directory: Some(dir.clone()),
+                        layers: vec!["review-notes".into()],
+                        ..Default::default()
+                    }),
+                    config: None,
+                    map: None,
+                }),
+                plan.expires(),
+            )
+            .unwrap();
+        assert_eq!(json!(reference.body.targets), json!(plan.body.targets));
+        let run = commit_and_verify(&f, &mut w);
+        let applied: Value = config::read(&f.file("a")).unwrap();
+        assert_eq!(applied["prompts"][1]["id"], "kextra-local-notes");
+        assert_eq!(applied["columns"][0]["maxAgents"], 1);
+        assert!(local_preview(&f, &dir).plan.is_none());
+        keys(&mut w, if remove { "l" } else { "u" });
+        assert_ne!(commit_and_verify(&f, &mut w), run);
+        let restored: Value = config::read(&f.file("a")).unwrap();
+        assert_eq!(restored, serde_json::from_slice::<Value>(original).unwrap());
+    }
+}
+
+#[test]
+fn local_definition_changed_or_missing_after_signing() {
+    for missing in [true, false] {
+        let f = Fixture::new(false);
+        let dir = local_layer(&f);
+        let mut w = local_preview(&f, &dir);
+        approve(&f, &mut w);
+        let file = dir.join("notes.json");
+        if missing {
+            fs::remove_file(file).unwrap()
+        } else {
+            let text = fs::read_to_string(&file).unwrap();
+            fs::write(file, format!("{text}\n")).unwrap();
+        }
+        keys(&mut w, "APPLY");
+        assert!(w.key(KeyEvent::from(Key::Enter), 10).is_err());
+        assert!(!f.file("a").exists() && !f.file("b").exists());
+        assert_eq!(fs::read_dir(&f.state).unwrap().count(), 0);
+    }
+}
+
+#[test]
+fn removal_keeps_matching_defaults_and_warns_before_exposing_automatic_starts() {
+    let f = Fixture::new(false);
+    let dir = local_layer(&f);
+    super::Connection::open(f.data.join("projects/a.db"))
+        .unwrap()
+        .execute_batch("UPDATE swimlanes SET auto_spawn=1, max_agents=1 WHERE id='3'")
+        .unwrap();
+    let file = dir.join("notes.json");
+    let mut layer: Value = config::read(&file).unwrap();
+    layer["operations"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"op":"set","column":"Code Review","field":"autoSpawn","value":false}));
+    fs::write(file, layer.to_string()).unwrap();
+    let mut w = local_preview(&f, &dir);
+    commit_and_verify(&f, &mut w);
+    keys(&mut w, "l");
+    assert!(w.lines[1].contains("may launch agents"));
+    commit_and_verify(&f, &mut w);
+    assert_eq!(config::read::<Value>(&f.file("a")).unwrap(), json!({}));
+}
+
+#[test]
+fn combined_local_and_delivery_removal_keeps_astra() {
+    let f = Fixture::new(true);
+    let dir = local_layer(&f);
+    let mut w = Wizard::new(&f.data, None, Some(&f.state)).unwrap();
+    w.draft.directory = Some(dir);
+    w.transactions = Some(&f);
+    keys(&mut w, "4\n2\n2\n2\n2,4\n");
+    assert!(
+        w.lines
+            .iter()
+            .any(|s| s.contains("With Plannotator approvals"))
+    );
+    commit_and_verify(&f, &mut w);
+    keys(&mut w, "l");
+    commit_and_verify(&f, &mut w);
+    let local: Value = config::read(&f.file("a")).unwrap();
+    assert!(local.get("prompts").is_none());
+    assert!(local.to_string().contains("astra-delivery@1"));
+    assert!(!local.to_string().contains("with-plannotator-approvals"));
+    assert!(
+        local["columns"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|c| c["id"] == "3" && c.get("maxAgents").is_none() && c["autoSpawn"] == true)
+    );
+}

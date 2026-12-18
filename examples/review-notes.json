@@ -1,0 +1,11 @@
+{
+  "format": 1,
+  "id": "review-notes",
+  "version": 1,
+  "description": "Review notes and a single reviewer",
+  "requires": ["board-health@1"],
+  "operations": [
+    { "op": "set", "column": "Review", "field": "maxAgents", "value": 1 },
+    { "op": "prompt", "id": "notes", "name": "Review notes", "message": "Summarize findings and remaining questions." }
+  ]
+}

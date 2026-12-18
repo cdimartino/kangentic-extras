@@ -37,6 +37,8 @@ pub struct Draft {
     columns: Vec<String>,
     field: &'static str,
     base: Configure,
+    pub directory: Option<PathBuf>,
+    choices: Vec<kextra_core::transaction::definitions::Choice>,
 }
 #[derive(Clone)]
 pub struct Page {
@@ -253,10 +255,14 @@ impl Draft {
                     1 => return Ok(Next::Page(self.columns(store)?)),
                     2 => Operation::Prompts,
                     _ => {
-                        let mut choices = vec![
-                            "Off (keep configured defaults)".into(),
-                            "Astra Delivery @1".into(),
-                        ];
+                        if self.directory.is_none() {
+                            self.directory = kextra_core::transaction::definitions::directory()?;
+                        }
+                        self.choices = kextra_core::transaction::definitions::choices(
+                            self.directory.as_deref(),
+                        )?;
+                        let mut choices = vec!["Off (keep configured defaults)".into()];
+                        choices.extend(self.choices.iter().filter(|c| c.base).map(choice_label));
                         choices.extend(config.profiles.keys().map(|n| format!("Profile / {n}")));
                         return Ok(Next::Page(Page::list(
                             Base,
@@ -304,21 +310,29 @@ impl Draft {
                 )?
             }
             Base => {
-                if i == 1 {
-                    self.base.preset = Some("astra-delivery@1".into());
+                let bases: Vec<_> = self.choices.iter().filter(|c| c.base).collect();
+                if i > 0 {
+                    if let Some(c) = bases.get(i - 1) {
+                        self.base.preset = Some(format!("{}@{}", c.id, c.version));
+                    } else {
+                        self.base.profile =
+                            config.profiles.keys().nth(i - 1 - bases.len()).cloned();
+                    }
                 }
-                if i >= 2 {
-                    self.base.profile = config.profiles.keys().nth(i - 2).cloned();
-                }
-                return Ok(Next::Page(Page::single(
-                    Layers,
-                    "Layers",
-                    &["Off (no new layer)", "With Plannotator approvals"],
-                )));
+                let mut layers = vec!["Off (no new layer)".into()];
+                layers.extend(self.choices.iter().filter(|c| !c.base).map(choice_label));
+                return Ok(Next::Page(Page::list(Layers, "Layers", layers, true)?));
             }
             Layers => {
-                if i == 1 {
-                    self.base.layers.push("with-plannotator-approvals".into());
+                if picks.contains(&0) && picks.len() > 1 && p.input.trim() != "all" {
+                    return Err(Error::Usage);
+                }
+                let layers: Vec<_> = self.choices.iter().filter(|c| !c.base).collect();
+                for n in picks.into_iter().filter(|n| *n != 0) {
+                    self.base.layers.push(layers[n - 1].id.clone());
+                }
+                if self.base.preset.is_some() || !self.base.layers.is_empty() {
+                    self.base.directory = self.directory.clone();
                 }
                 Operation::Configure(self.base.clone())
             }
@@ -339,4 +353,17 @@ impl Draft {
             map: None,
         })))
     }
+}
+
+fn choice_label(choice: &kextra_core::transaction::definitions::Choice) -> String {
+    let origin = if choice.local { "Local / " } else { "" };
+    let dependencies = if choice.requires.is_empty() {
+        String::new()
+    } else {
+        format!(" / requires {}", choice.requires.join(", "))
+    };
+    format!(
+        "{origin}{} @{} [{}]{dependencies}",
+        choice.description, choice.version, choice.id
+    )
 }

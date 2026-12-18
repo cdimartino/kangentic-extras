@@ -26,10 +26,10 @@ pub struct Options {
     template: Option<String>,
     #[arg(long, conflicts_with = "preset")]
     profile: Option<String>,
-    /// Explicitly select astra-delivery@1
+    /// Base ID@version from kextra definitions
     #[arg(long)]
     preset: Option<String>,
-    /// Opt in to with-plannotator-approvals
+    /// Repeat for layer IDs from kextra definitions
     #[arg(long)]
     layer: Vec<String>,
 }
@@ -54,6 +54,11 @@ fn split(action: super::Action) -> Result<(Targets, Operation, Option<PathBuf>)>
         | Audit(o) => (
             o.targets,
             Operation::Configure(Configure {
+                directory: if o.preset.is_some() || !o.layer.is_empty() {
+                    kextra_core::transaction::definitions::directory()?
+                } else {
+                    None
+                },
                 template: o.template,
                 profile: o.profile,
                 preset: o.preset,
@@ -110,6 +115,9 @@ pub fn run(store: &Store, action: super::Action, machine: bool) -> Result<Value>
                 super::clean(&p.board_id),
                 p.changes.len()
             );
+            for (key, digest) in &p.definitions {
+                println!("  {key} SHA-256 {digest}");
+            }
             for c in &p.changes {
                 println!(
                     "  {} / {}  {} -> {}  [{} over {}]",

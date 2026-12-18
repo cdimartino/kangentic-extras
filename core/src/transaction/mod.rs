@@ -1,6 +1,7 @@
 //! Closed-snapshot transactions. No public caller can install a verifier,
 //! supply "live" capabilities, or skip re-planning.
 mod build;
+pub mod definitions;
 mod engine;
 mod files;
 pub mod mcp;

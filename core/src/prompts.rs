@@ -19,6 +19,16 @@ fn fields(text: &str) -> Result<Value> {
 }
 pub fn health(plan: &mut Plan, dir: &Path, local: &Value) -> Result<()> {
     let desired = fields(include_str!("../../prompts/board-health.md"))?;
+    sync(plan, dir, local, desired, "board-health")
+}
+pub fn sync(
+    plan: &mut Plan,
+    dir: &Path,
+    local: &Value,
+    desired: Value,
+    source: &str,
+) -> Result<()> {
+    let id = desired["id"].as_str().ok_or(Error::Invalid)?.to_owned();
     let mut owned = None;
     if let Some(entries) = local.get("prompts") {
         for p in entries.as_array().ok_or(Error::Invalid)? {
@@ -29,7 +39,7 @@ pub fn health(plan: &mut Plan, dir: &Path, local: &Value) -> Result<()> {
             {
                 return Err(Error::Invalid);
             }
-            if p["id"] == ID {
+            if p["id"] == id {
                 if owned.replace(p).is_some() {
                     return Err(Error::Ambiguous);
                 }
@@ -53,7 +63,7 @@ pub fn health(plan: &mut Plan, dir: &Path, local: &Value) -> Result<()> {
         }
     }
     let current = owned.map(|p| {
-        let mut v = json!({"id":ID});
+        let mut v = json!({"id":id});
         for key in ["name", "message"] {
             if let Some(s) = p.get(key) {
                 v[key] = s.clone();
@@ -61,10 +71,12 @@ pub fn health(plan: &mut Plan, dir: &Path, local: &Value) -> Result<()> {
         }
         v
     });
-    if owned.is_some_and(|p| p.get("starter").is_some()) && current.as_ref() != Some(&desired) {
+    if owned.is_some_and(|p| id != ID || p.get("starter").is_some())
+        && current.as_ref() != Some(&desired)
+    {
         return Err(Error::Conflict);
     }
-    plan.propose(ID, "prompts", current.as_ref(), desired, "board-health");
+    plan.propose(&id, "prompts", current.as_ref(), desired, source);
     Ok(())
 }
 

@@ -3,7 +3,9 @@ pub use crate::workflow::PROMPT_REVISION;
 use crate::{
     Board, Column, Error, Result, Store,
     config::{self, Config, Fields, Rules},
-    prompts, workflow,
+    prompts,
+    transaction::definitions::{self, Instruction},
+    workflow,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -25,6 +27,8 @@ pub struct Configure {
     pub profile: Option<String>,
     pub preset: Option<String>,
     pub layers: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub directory: Option<PathBuf>,
 }
 #[derive(Clone, Serialize, Deserialize)]
 pub enum Operation {
@@ -74,6 +78,8 @@ pub struct Change {
 #[derive(Deserialize, Serialize, Clone, Default)]
 pub struct Preview {
     pub board_id: String,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub definitions: BTreeMap<String, String>,
     pub changes: Vec<Change>,
     pub matched: Vec<Change>,
     pub skipped: BTreeSet<String>,
@@ -182,25 +188,23 @@ impl Plan {
 pub fn remove_layer(applied: &Preview, observed: &Preview) -> Result<Vec<Change>> {
     if applied.board_id.is_empty()
         || applied.board_id != observed.board_id
-        || applied.stages.is_empty()
+        || applied.definitions != observed.definitions
+        || (applied.stages.is_empty() && applied.definitions.is_empty())
         || applied.stages != observed.stages
     {
         return Err(Error::Conflict);
     }
     let mut undo = vec![];
-    for edit in applied
-        .changes
-        .iter()
-        .chain(&applied.matched)
-        .filter(|c| c.source == workflow::LAYER)
-    {
+    for edit in applied.changes.iter().chain(&applied.matched).filter(|c| {
+        c.source == workflow::LAYER || c.source.starts_with("layer/") || c.source == "board-health"
+    }) {
         let now = crate::exact(
             observed
                 .matched
                 .iter()
                 .filter(|c| c.target == edit.target && c.field == edit.field),
         )?;
-        if !now.present
+        if (!now.present && (edit.present || edit.current != edit.proposed))
             || now.current != edit.proposed
             || now.source != edit.source
             || now.base_value != edit.base_value
@@ -282,6 +286,17 @@ pub(crate) fn compose(
     store: &Store,
     request: &Request,
     live: bool,
+    read: impl FnMut(&str, &std::path::Path) -> Result<Value>,
+) -> Result<Vec<Preview>> {
+    let resolved = definitions::resolve(&request.operation)?;
+    compose_resolved(store, request, &resolved, live, read)
+}
+
+pub(crate) fn compose_resolved(
+    store: &Store,
+    request: &Request,
+    resolved: &definitions::Resolved,
+    live: bool,
     mut read: impl FnMut(&str, &std::path::Path) -> Result<Value>,
 ) -> Result<Vec<Preview>> {
     let config = &request.config;
@@ -297,17 +312,14 @@ pub(crate) fn compose(
 
     let mut reports = vec![];
     let mut template = None;
-    if let Operation::Configure(options) = &request.operation {
-        workflow::validate(options)?;
-        if let Some(name) = &options.template {
-            let source = store.inspect(name)?;
-            source.settings()?;
-            folder(&source)?;
-            template = Some(source);
-        }
+    if let Some(name) = &resolved.options.template {
+        let source = store.inspect(name)?;
+        source.settings()?;
+        folder(&source)?;
+        template = Some(source);
     }
     for name in names {
-        let workflow = matches!(&request.operation,Operation::Configure(o) if o.preset.is_some() || !o.layers.is_empty());
+        let workflow = resolved.workflow();
         let inventory = workflow.then(|| store.inventory(&name)).transpose()?;
         let board = if let Some(lanes) = &inventory {
             Board {
@@ -344,7 +356,7 @@ pub(crate) fn compose(
         };
         plan.report.board_id = board.project.id.clone();
         match &request.operation {
-            Operation::Prompts => prompts::health(&mut plan, &dir, &local)?,
+            Operation::Prompts => (),
             Operation::Set { column, fields } => {
                 let label = match (&request.selection, column) {
                     (Selection::Group(g), None) => &g[&name],
@@ -373,7 +385,8 @@ pub(crate) fn compose(
                     }
                 }
             }
-            Operation::Configure(options) => {
+            Operation::Configure(_) => {
+                let options = &resolved.options;
                 let default = Default::default();
                 let dest = config.boards.get(&name).unwrap_or(&default);
                 if let Some(source) = &template {
@@ -412,6 +425,37 @@ pub(crate) fn compose(
                 if let Some(lanes) = inventory {
                     workflow::audit(&mut plan, &lanes, options);
                 }
+            }
+        }
+        plan.report.definitions.clone_from(&resolved.digests);
+        for (source, op) in &resolved.edits {
+            match op {
+                Instruction::BoardHealth {} => prompts::health(&mut plan, &dir, &local)?,
+                Instruction::Prompt { id, name, message } => {
+                    let desired =
+                        json!({"id":format!("kextra-local-{id}"),"name":name,"message":message});
+                    prompts::sync(&mut plan, &dir, &local, desired, source)?;
+                }
+                Instruction::Set {
+                    column,
+                    field,
+                    value,
+                } => {
+                    let col = board.column(column)?;
+                    if plan.edits.contains_key(&(col.id.clone(), field.clone())) {
+                        return Err(Error::Conflict);
+                    }
+                    plan.set(col, field, value.clone(), source)?;
+                }
+                Instruction::AstraDelivery {} | Instruction::Plannotator {} => {
+                    return Err(Error::Schema);
+                }
+            }
+        }
+        let mut prompt_names = BTreeSet::new();
+        for change in plan.edits.values().filter(|c| c.field == "prompts") {
+            if !prompt_names.insert(change.proposed["name"].as_str().ok_or(Error::Invalid)?) {
+                return Err(Error::Conflict);
             }
         }
         for (label, rules) in &config.policy {

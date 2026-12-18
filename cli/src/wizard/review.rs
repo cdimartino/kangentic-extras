@@ -39,6 +39,9 @@ fn describe(
         p.board_id,
         p.changes.len()
     ));
+    for (key, digest) in &p.definitions {
+        lines.push(format!("Definition {key} / SHA-256 {digest}"));
+    }
     if let Some(r) = request {
         if let Selection::Group(g) = &r.selection {
             lines.push(format!(
@@ -131,27 +134,38 @@ fn describe(
     Ok(())
 }
 
-fn context(lines: &mut Vec<String>, r: &Request) {
+fn context(lines: &mut Vec<String>, r: &Request, reports: &[Preview]) {
     if let Operation::Configure(o) = &r.operation {
         if let Some(source) = &o.template {
             lines.push(format!("Template {source} / exact work-column names"));
         }
-        if o.preset.is_some() || !o.layers.is_empty() {
+        if reports.iter().any(|p| !p.stages.is_empty()) {
             let base = o
                 .preset
                 .as_deref()
                 .or(o.profile.as_deref())
                 .unwrap_or("configured defaults");
-            let layer = if o.layers.is_empty() {
-                "off"
+            let plannotator = reports.iter().any(|p| {
+                p.changes
+                    .iter()
+                    .chain(&p.matched)
+                    .any(|c| c.source == "with-plannotator-approvals")
+            });
+            let mut selections = o.layers.clone();
+            if plannotator {
+                selections.retain(|id| id != "with-plannotator-approvals");
+                selections.insert(0, "With Plannotator approvals @1".into());
+            }
+            let layer = if selections.is_empty() {
+                "off".into()
             } else {
-                "With Plannotator approvals @1"
+                selections.join(", ")
             };
             lines.extend([
                 format!("Base {base} / Layers {layer} / managed prompts v{}",preview::PROMPT_REVISION),
                 "To Do > Planning (wait) > Executing > Code Review > Testing > PR Review (wait) > Merge > Done".into(),
                 "After passing Testing, PR Review automatically creates or updates one PR only for the authorized account and target. Changes return to Executing for fresh review and tests.".into(),
-                "Native approval without the layer. With the layer, require a connected private guided review for the exact head and base. Hold if unavailable. Never bypass approval.".into(),
+                "Native approval without Plannotator. With Plannotator, require a connected private guided review for the exact head and base. Hold if unavailable. Never bypass approval.".into(),
                 "Locked active routes require a separately reviewed migration. Snapshot cannot enforce workflow writes.".into(),
             ]);
         }
@@ -166,8 +180,8 @@ pub fn prepare(w: &super::Wizard, action: Action) -> Result<Screen> {
     let mut reports = vec![];
     if let Action::Apply(edit) = &action {
         let mut r = edit.request()?;
-        context(&mut lines, &r);
         reports = w.preview_reports(&mut r)?;
+        context(&mut lines, &r, &reports);
         request = Some(r);
     }
     let blocked = reports.iter().any(|p| !p.blockers.is_empty());

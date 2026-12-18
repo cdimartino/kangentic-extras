@@ -277,6 +277,54 @@ For combined previews add `--template 'Sample Web'` to `configure` and select
 a different destination. Inspect `changes`, `matched`, `skipped`, `risks` and
 `blockers` in JSON. An empty change list can still have blockers.
 
+### Add a configuration layer
+
+Run `target/debug/kextra definitions` to list the available IDs and versions.
+Add `--json` to include dependencies and content digests. The
+[bundled definitions](core/definitions) and your own JSON files use the
+[same format](core/definition-v1.schema.json). The CLI and wizard discover
+local definitions each time you run them. MCP discovery stays bundled only.
+
+Keep your files outside version control in a directory you own with mode
+`0700`. To try the [synthetic example](examples/review-notes.json) with a
+closed snapshot, use an empty directory and a board with a Review column.
+
+```sh
+layers="${XDG_CONFIG_HOME:-$HOME/.config}/kextra/layers"
+mkdir -p -m 700 "$layers"
+cp -n examples/review-notes.json "$layers/"
+target/debug/kextra definitions
+target/debug/kextra configure --board 'Sample Web' --layer review-notes
+```
+
+The example limits Review to one agent, adds a saved prompt and includes
+Board Health through `requires`. In the wizard choose **Base profile and
+Layers**, choose destinations, leave the base off and select the local
+layer. Mark multiple layers with Space or repeat `--layer` in the CLI.
+
+Use one regular `.json` file per definition. Give it a unique lowercase ID,
+a positive integer version and a short description. Pin dependencies as
+`id@version`. The resolver includes each dependency once and orders layers
+by ID. Missing versions, cycles, shadowed IDs and conflicting writes stop
+the preview. A layer cannot override profile or exception settings.
+
+- `set` targets one exact work column. Use booleans for `autoSpawn` and
+  `handoffContext`, or 1–999999 or `null` for `maxAgents`.
+- `prompt` creates a saved prompt with ID `kextra-local-<id>`. A matching
+  prompt is unchanged. A different message or a name collision stops the
+  preview. Review prompt text before use.
+- `boardHealth` selects the shared remediation prompt. `plannotator` selects
+  the guarded approval flow. `astraDelivery` is a standalone base operation
+  selected with `--preset id@version`. Workflow permissions, checks and
+  signing stay in Rust. Files cannot execute commands or supply approval.
+
+The preview binds the resolved changes, definition versions and digests.
+Keep the selected files unchanged through verification and recovery.
+If a file changes before apply, generate and review a fresh plan.
+`remove-layer` previews removal of all layers from the verified run,
+including dependencies. It preserves the base and pre-existing matches.
+Use rollback for the entire original file. Keep previews and receipts private.
+
 ### Astra Delivery and With Plannotator approvals
 
 [Version 1](core/presets/astra-delivery.json) is a portable kextra preset

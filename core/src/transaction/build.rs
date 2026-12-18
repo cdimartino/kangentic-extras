@@ -118,7 +118,9 @@ impl Engine<'_> {
                 let Action::Apply(edit) = r.plan.body.action else {
                     return Err(Error::Recovery);
                 };
-                if !matches!(&edit.operation,Operation::Configure(o) if !o.layers.is_empty()) {
+                if !matches!(&edit.operation,Operation::Configure(o) if !o.layers.is_empty())
+                    && !matches!(edit.operation, Operation::Prompts)
+                {
                     return Err(Error::Recovery);
                 }
                 applied = Some((id, r.plan.body.targets));
@@ -130,7 +132,11 @@ impl Engine<'_> {
             body.bind(path.clone())?;
         }
         let mut request = edit.request()?;
-        let workflow = matches!(&edit.operation,Operation::Configure(o) if o.preset.is_some() || !o.layers.is_empty());
+        let resolved = definitions::resolve(&edit.operation)?;
+        for (file, stamp) in &resolved.files {
+            body.sources.insert(file.clone(), json!(stamp));
+        }
+        let workflow = resolved.workflow();
         if workflow {
             body.layer_version = crate::workflow::PROMPT_REVISION;
         }
@@ -175,7 +181,7 @@ impl Engine<'_> {
                 .map(config::parse)
                 .transpose()?
                 .unwrap_or_else(|| json!({}));
-            if matches!(edit.operation, Operation::Prompts) && local.get("prompts").is_none() {
+            if resolved.prompts() && local.get("prompts").is_none() {
                 body.bind(folder.join(".kangentic/config.json"))?;
             }
             let capabilities = if workflow {
@@ -205,7 +211,7 @@ impl Engine<'_> {
                 preview: Value::Null,
             });
         }
-        let reports = preview::compose(&store, &request, workflow, |id, _| {
+        let reports = preview::compose_resolved(&store, &request, &resolved, workflow, |id, _| {
             locals.get(id).cloned().ok_or(Error::Invalid)
         })?;
         if let Some((id, targets)) = &applied {
@@ -245,6 +251,11 @@ impl Engine<'_> {
                     } else {
                         json!({})
                     });
+                }
+                for c in &report.changes {
+                    if c.field == "autoSpawn" && c.proposed == true {
+                        report.risks.insert(format!("automatic start {}", c.target));
+                    }
                 }
                 report.matched.clear();
                 report.confirmation_required = !report.changes.is_empty();

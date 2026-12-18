@@ -1,0 +1,7 @@
+{
+  "format": 1,
+  "id": "astra-delivery",
+  "version": 1,
+  "description": "Astra Delivery",
+  "operations": [{ "op": "astraDelivery" }]
+}

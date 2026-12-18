@@ -92,7 +92,7 @@ class Contract(unittest.TestCase):
 
     def test_help_selection_and_paths(self):
         help_data = self.response("--help")["help"]
-        self.assertEqual([c["name"] for c in help_data["commands"]], ["health", "mcp", "list", "inspect", "diff", "configure", "audit", "copy", "set", "prompts", "plan", "remove-layer", "rollback", "apply", "verify"])
+        self.assertEqual([c["name"] for c in help_data["commands"]], ["definitions", "health", "mcp", "list", "inspect", "diff", "configure", "audit", "copy", "set", "prompts", "plan", "remove-layer", "rollback", "apply", "verify"])
         self.assertIn("--data", help_data["options"])
         self.assertEqual(self.response("list", "--bad", status=2)["error"], "usage")
         self.assertEqual(self.response("list", "--all", "--board", "Sample API",
@@ -335,6 +335,45 @@ class Contract(unittest.TestCase):
             self.config(data)
             self.assertEqual(self.response(*args, status=5)["error"], error)
 
+    def test_local_definitions(self):
+        folder = self.home / ".config/kextra/layers"
+        folder.mkdir(mode=0o700, parents=True)
+        sample = json.loads((ROOT / "examples/review-notes.json").read_text())
+        file = folder / "notes.json"
+        file.write_text(json.dumps(sample))
+        choices = self.response("definitions")["definitions"]
+        self.assertEqual({c["id"] for c in choices if c["local"]}, {"review-notes"})
+        args = ("configure", "--board", "Sample Web", "--layer", "review-notes")
+        report = self.preview(*args)
+        self.assertEqual(set(report["definitions"]), {"review-notes@1", "board-health@1"})
+        self.assertEqual({c["target"] for c in report["changes"]},
+                         {"kextra-board-health", "kextra-local-notes", "work1"})
+        self.assertEqual(self.preview(*args, "--layer", "board-health"), report)
+        self.assertEqual(self.preview(*args[:3], "--layer", "board-health", *args[3:]), report)
+        self.assertEqual(self.preview(*args[:3], "--layer", "board-health"),
+                         self.preview("prompts", "--board", "Sample Web"))
+        self.local({"prompts": [{"id": "kextra-local-notes", "message": "keep me"}]})
+        self.response("configure", "--board", "Sample API", *args[3:], status=5)
+        self.local({})
+        other = folder / "extra.json"
+        other.write_text(json.dumps(dict(sample, id="other", operations=sample["operations"][:1])))
+        self.response(*args, "--layer", "other", status=5)
+        other.write_text(json.dumps(dict(sample, id="other", requires=["review-notes@1"])))
+        for invalid in [dict(sample, requires=["other@1"]), dict(sample, requires=["missing@1"]),
+                        dict(sample, requires=["board-health@2"]), dict(sample, format=2),
+                        dict(sample, operations=[{"op": "plannotator", "approved": True}]),
+                        dict(sample, operations=[{"op": "execute"}]), dict(sample, trusted=True),
+                        dict(sample, operations=[dict(sample["operations"][0], value=0)])]:
+            file.write_text(json.dumps(invalid))
+            self.response("definitions", status=5)
+        file.write_text(json.dumps(dict(sample, id="board-health")))
+        self.response("definitions", status=3)
+        file.write_text('{"id":"one","id":"two"}')
+        self.response("definitions", status=5)
+        file.unlink()
+        file.symlink_to(other)
+        self.response("definitions", status=5)
+
     def test_health(self):
         args = ("prompts", "--board", "Sample API")
         self.local({"prompts": [{"starter": "unused.invalid"}]})
@@ -463,6 +502,10 @@ class Contract(unittest.TestCase):
 
     @unittest.skipUnless(VALIDATOR, "optional schema validator")
     def test_schemas(self):
+        definitions = json.loads((ROOT / "core/definition-v1.schema.json").read_text())
+        Draft202012Validator.check_schema(definitions)
+        for path in [*sorted((ROOT / "core/definitions").glob("*.json")), ROOT / "examples/review-notes.json"]:
+            Draft202012Validator(definitions).validate(json.loads(path.read_text()))
         for schema_file, value in [
             ("core/config-v1.schema.json", {"version": 1, "profiles": {"sample": {}}}),
             ("core/presets/v1.schema.json", json.loads((ROOT / "core/presets/astra-delivery.json").read_text()))]:
