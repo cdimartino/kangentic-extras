@@ -245,6 +245,18 @@ impl Report {
     }
 }
 
+impl Node {
+    fn verified_done(&self) -> bool {
+        let f = &self.facts;
+        self.stage == "Done"
+            && self.freshness == "fresh"
+            && f.integrated == Some(true)
+            && f.tests_passed == Some(true)
+            && f.head.as_ref().is_some_and(|h| !h.is_empty())
+            && f.head == f.reviewed
+    }
+}
+
 impl Report {
     pub(super) fn graph(
         &mut self,
@@ -268,7 +280,7 @@ impl Report {
                 };
                 let target = format!("{board}#{}", t.card);
                 match nodes.get(&target) {
-                    Some(d) if d.stage == "Done" && d.facts.integrated == Some(true) => continue,
+                    Some(d) if d.verified_done() => continue,
                     None => missing = true,
                     _ => (),
                 }

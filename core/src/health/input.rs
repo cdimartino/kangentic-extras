@@ -2,7 +2,7 @@ use super::*;
 use crate::storage::schema;
 use rusqlite::Connection;
 
-#[derive(Clone, Default, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Default, Debug, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
 #[serde(default, deny_unknown_fields)]
 pub struct Facts {
     pub review: Option<Review>,
@@ -24,7 +24,7 @@ pub struct Facts {
     pub dependencies: BTreeSet<Target>,
     pub alternative_skipped: bool,
 }
-#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
 #[serde(rename_all = "snake_case")]
 pub enum Review {
     Verified,

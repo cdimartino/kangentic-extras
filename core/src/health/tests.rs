@@ -309,3 +309,76 @@ fn assignments_survive_concurrent_diagnostics() {
     assert_eq!(monitor.poll(&snapshot(8)), "changed");
     assert_eq!(monitor.poll(&snapshot(8)), "unchanged");
 }
+
+#[test]
+fn only_verified_done_clears_cross_board_chain() {
+    let valid = json!({"integrated":true,"tests_passed":true,"head":"a","reviewed":"a"});
+    for (patch, stale, cleared) in [
+        (json!({"tests_passed":false}), false, false),
+        (json!({"tests_passed":null}), false, false),
+        (json!({"head":null,"reviewed":null}), false, false),
+        (json!({"head":"","reviewed":""}), false, false),
+        (json!({"reviewed":"b"}), false, false),
+        (json!({"integrated":false}), false, false),
+        (json!({}), true, false),
+        (json!({}), false, true),
+    ] {
+        let mut facts = valid.clone();
+        facts
+            .as_object_mut()
+            .unwrap()
+            .extend(patch.as_object().unwrap().clone());
+        let mut done = card(2, "Done", facts);
+        if stale {
+            done.observations[0].observed = 1;
+        }
+        let chain = vec![
+            card(1, "To Do", json!({"dependencies":[{"board":"B","card":2}]})),
+            card(3, "To Do", json!({"dependencies":[{"board":"A","card":1}]})),
+        ];
+        let r = analyze(
+            BTreeMap::from([
+                ("A".into(), Some(("a".into(), Ok(chain)))),
+                ("B".into(), Some(("b".into(), Ok(vec![done])))),
+            ]),
+            5000,
+        )
+        .unwrap();
+        assert_eq!(r.prerequisites.contains_key("B1#1"), !cleared);
+        if cleared {
+            assert_eq!(r.parallel_candidates, ["B1#1"]);
+            assert_eq!(r.critical_path, ["B1#1", "B1#3"]);
+        } else {
+            assert!(r.parallel_candidates.is_empty());
+            assert_eq!(r.critical_path, ["B2#2", "B1#1", "B1#3"]);
+            assert!(
+                r.findings
+                    .iter()
+                    .any(|f| f.cards == ["B1#1"] && f.action.dependencies == ["B2#2"])
+            );
+        }
+    }
+}
+
+#[test]
+fn conflicting_facts_change_once() {
+    let mut monitor = Monitor::default();
+    for (harm, refresh, expected) in [
+        (false, false, "baseline"),
+        (true, false, "changed_incomplete"),
+        (true, true, "unchanged"),
+    ] {
+        let mut c = card(1, "Executing", json!({}));
+        c.observations
+            .push(observation(json!({"failures":2,"harm":harm})));
+        if refresh {
+            c.observations.reverse();
+            c.observations.push(observation(json!({})));
+            c.observations[0].observed += 1;
+        }
+        let r = report(vec![c], 5002);
+        assert!(r.partial);
+        assert_eq!(monitor.poll(&r), expected);
+        assert!(!serde_json::to_string(&r).unwrap().contains("harm"));
+    }
+}

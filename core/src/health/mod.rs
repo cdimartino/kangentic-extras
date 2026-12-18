@@ -146,14 +146,12 @@ fn normalize(card: Card, now: u64) -> (Node, String) {
         if key.0.is_empty() || key.1.is_empty() {
             conflict = true
         }
-        let entry = evidence.entry(key).or_insert((o.observed, o.facts.clone()));
-        if entry.1 != o.facts {
-            conflict = true;
-            if fingerprint(&o.facts) < fingerprint(&entry.1) {
-                entry.1 = o.facts;
-            }
-        }
-        entry.0 = entry.0.max(o.observed);
+        let (time, variants) = evidence
+            .entry(key)
+            .or_insert_with(|| (o.observed, BTreeSet::new()));
+        *time = (*time).max(o.observed);
+        variants.insert(o.facts);
+        conflict |= variants.len() > 1;
     }
     let stage = match card.stage.as_str() {
         "To Do" => "To Do",
@@ -182,7 +180,7 @@ fn normalize(card: Card, now: u64) -> (Node, String) {
             "fresh"
         };
         if n.freshness == "fresh" {
-            n.facts = f.clone()
+            n.facts = f.first().expect("nonempty observation set").clone()
         }
     }
     // A refresh alone is not drift. Revision and material facts are.

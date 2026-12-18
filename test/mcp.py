@@ -54,8 +54,8 @@ class Stdio(unittest.TestCase):
                 self.assertEqual(json.loads(row["result"]["content"][0]["text"]), body)
         return rows[2:]
 
-    def health_fixture(self):
-        self.sql(self.board, "CREATE TABLE tasks(id TEXT,display_id INTEGER,swimlane_id TEXT)",
+    def health_fixture(self, db=None):
+        self.sql(db or self.board, "CREATE TABLE tasks(id TEXT,display_id INTEGER,swimlane_id TEXT)",
                  "INSERT INTO tasks VALUES ('canary',1,'other0')",
                  "CREATE TABLE health_observations(task_id TEXT,source TEXT,revision TEXT,observed INTEGER,facts TEXT)",
                  """INSERT INTO health_observations VALUES
@@ -118,6 +118,59 @@ class Stdio(unittest.TestCase):
                 self.assertIn(reason, output)
                 self.assertNotIn("canary", output)
                 self.assertNotIn("stalled handoff", output)
+
+    def test_verified_prerequisite(self):
+        self.health_fixture()
+        other = self.board.with_name("p1.db")
+        self.sql(self.index, "UPDATE projects SET ssh_host=NULL")
+        self.health_fixture(other)
+        self.sql(other, "UPDATE tasks SET display_id=2,swimlane_id='last'")
+        self.sql(self.board, "UPDATE swimlanes SET name='To Do' WHERE id='first'",
+                 "UPDATE tasks SET swimlane_id='first'",
+                 """UPDATE health_observations SET facts='{"dependencies":[{"board":"Sample Web","card":2}]}'""")
+        valid = dict(integrated=True, tests_passed=True, head="canary", reviewed="canary")
+        for patch, age in [({"tests_passed": False}, 0), ({"tests_passed": None}, 0),
+                           ({"reviewed": "old"}, 0), ({"head": None}, 0), ({}, 7200), ({}, 0)]:
+            facts = json.dumps({**valid, **patch})
+            self.sql(other, f"UPDATE health_observations SET facts='{facts}',observed=strftime('%s','now')-{age}")
+            report = self.response("health", "Sample API", "--compare", "Sample Web")
+            row, = self.exchange([call("health", board="Sample API", compare=["Sample Web"])])
+            self.assertEqual(report, row["result"]["structuredContent"])
+            health = report["health"]
+            blocked = bool(patch or age)
+            self.assertEqual(health["parallel_candidates"], [] if blocked else ["B1#1"])
+            self.assertEqual(health["critical_path"], ["B2#2", "B1#1"] if blocked else [])
+
+    def test_conflicting_polls(self):
+        self.health_fixture()
+        state = self.home / "state"
+        state.mkdir(mode=0o700, exist_ok=True)
+        for mcp in (False, True):
+            self.sql(self.board, "UPDATE health_observations SET facts='{}'",
+                     """UPDATE health_observations SET facts='{"failures":2,"harm":false}' WHERE rowid=2""")
+            args = (["--data", self.data, "mcp", "--root", self.home, "--state", state] if mcp
+                    else ["--json", "health", "Sample API", "--monitor", "3"])
+            with subprocess.Popen([contract.CLI, *args], env=self.env, text=True,
+                                  stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as proc:
+                if mcp:
+                    init = rpc("initialize", dict(protocolVersion="2025-06-18", capabilities={},
+                                                  clientInfo=dict(name="fixture", version="1")), 0)
+                    print(json.dumps(init), file=proc.stdin, flush=True)
+                    self.assertIn("result", json.loads(proc.stdout.readline()))
+                    print(json.dumps(dict(jsonrpc="2.0", method="notifications/initialized")), file=proc.stdin)
+                for expected in ("baseline", "changed_incomplete", "unchanged"):
+                    if mcp:
+                        print(json.dumps(call("health_poll", board="Sample API")), file=proc.stdin, flush=True)
+                    line = proc.stdout.readline()
+                    self.assertNotIn("harm", line)
+                    row = json.loads(line)
+                    body = row["result"]["structuredContent"] if mcp else row
+                    self.assertTrue(body["health"]["partial"])
+                    self.assertEqual(body["transition"], expected)
+                    if expected == "baseline":
+                        self.sql(self.board, """UPDATE health_observations SET facts='{"failures":2,"harm":true}' WHERE rowid=2""")
+                self.assertEqual(proc.communicate(timeout=5), ("", ""))
+                self.assertEqual(proc.returncode, 0)
 
     def test_foreground_monitor(self):
         self.health_fixture()
