@@ -1,5 +1,12 @@
 mod preview;
 mod transaction;
+#[cfg(not(test))]
+mod wizard;
+#[cfg(test)]
+mod wizard {
+    include!("wizard/mod.rs");
+    mod tests;
+}
 use clap::{CommandFactory, Parser, Subcommand};
 use kextra_core::{Board, Error, Result, Store, data_dir, diff};
 use serde_json::{Value, json};
@@ -23,6 +30,8 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Action {
+    /// List bundled and private configuration definitions
+    Definitions,
     /// Assess closed snapshots. Repeat only for a bounded number of foreground polls.
     Health {
         board: String,
@@ -60,9 +69,15 @@ enum Action {
     },
     /// Compare settings by exact work column name
     Diff { left: String, right: String },
-    /// Preview profiles, exceptions and opt-in layers
+    /// Open the keyboard wizard or preview explicit profiles, exceptions and layers
     #[command(name = "configure")]
-    ConfigureBoard(preview::Options),
+    ConfigureBoard {
+        #[command(flatten)]
+        options: preview::Options,
+        /// Existing private directory for interactive review and recovery
+        #[arg(long)]
+        state: Option<PathBuf>,
+    },
     /// Check drift and policy without applying changes
     Audit(preview::Options),
     /// Preview exact work-column template defaults
@@ -124,6 +139,31 @@ fn clean(s: &str) -> String {
 }
 
 fn run(cli: Cli, machine: bool) -> Result<Value> {
+    if matches!(cli.command, Action::Definitions) {
+        use kextra_core::transaction::definitions;
+        let items = definitions::choices(definitions::directory()?.as_deref())?;
+        if !machine {
+            for item in &items {
+                let option = if item.base {
+                    format!("--preset {}@{}", item.id, item.version)
+                } else {
+                    format!("--layer {}", item.id)
+                };
+                let origin = if item.local { "local" } else { "bundled" };
+                let dependencies = if item.requires.is_empty() {
+                    String::new()
+                } else {
+                    format!(" / requires {}", item.requires.join(", "))
+                };
+                println!(
+                    "{option}  {} @{} ({origin}){dependencies}",
+                    clean(&item.description),
+                    item.version
+                );
+            }
+        }
+        return Ok(json!({"definitions":items}));
+    }
     let var = |key| env::var_os(key).map(PathBuf::from);
     let dir = data_dir(
         cli.data,
@@ -141,6 +181,14 @@ fn run(cli: Cli, machine: bool) -> Result<Value> {
             | Action::Verify { .. }
     ) {
         return transaction::run(&dir, cli.command, machine);
+    }
+    if let Action::ConfigureBoard { options, state } = &cli.command {
+        if !machine && options.interactive() {
+            return wizard::run(&dir, options.config(), state.as_deref());
+        }
+        if state.is_some() {
+            return Err(Error::Usage);
+        }
     }
     if let Action::Health {
         board,
@@ -284,9 +332,14 @@ fn main() -> ExitCode {
         }
         Err(err) => {
             if !machine {
-                eprintln!("{err}");
+                use std::io::Write;
+                let _ = writeln!(std::io::stderr(), "{}", clean(&err.to_string()));
             }
-            (json!({"error":err}), err.status())
+            let public = match err {
+                Error::RemovalPolicy { .. } => Error::Blocked,
+                other => other,
+            };
+            (json!({"error":public}), public.status())
         }
     };
     if machine {

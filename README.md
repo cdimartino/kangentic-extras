@@ -191,6 +191,53 @@ available for differential tests, plus `ruby test/kextra_test.rb`.
 After building, run `python3 test/contract.py target/debug/kextra --validate`
 with Python's jsonschema package installed for full schema validation.
 
+## Keyboard configuration in Rust
+
+Run the wizard in a terminal with a closed snapshot. Omit both optional
+paths for a read-only preview with the built-in settings.
+
+```sh
+target/debug/kextra --data "$data" configure
+target/debug/kextra --data "$data" configure --config "$cfg" --state "$state"
+```
+
+Choose a template, edit shared work columns, sync Board Health or configure
+profiles and layers. Template copy excludes the source. Select individual
+boards, all boards or a configured group, then enter exclusions or **0** to
+keep everyone. For group edits, choose the mapped column on each board or
+select shared names after exclusions. In the CLI, repeat `--column` for a
+single transaction covering several names.
+
+- Type a number, a comma list or `all`. Alternatively move with arrows or
+  Tab and mark with Space. Enter submits an explicit choice. F1 shows help.
+- Left or Shift-Tab returns to the previous choice and discards any approval.
+  Escape, Ctrl-C, EOF or empty Enter cancels. Page Up and Page Down scroll
+  the diff. Set `NO_COLOR` for a monochrome display.
+- Astra Delivery and With Plannotator approvals each require a separate
+  opt-in. Off keeps configured defaults and exceptions. Check the route,
+  stage mappings, affected events and blockers. Snapshot workflow changes
+  are preview-only. Use a verified run for removal.
+- Explicit CLI selections, `--agent` and `--json` never enter the wizard.
+
+For writes, supply the [private state directory](#guarded-rust-transactions).
+Review all changes, skipped matches and launch risks. Press **r** to make a
+temporary private `review-<digest>.json` copy of the exact plan in that
+directory. It expires 15 minutes after planning. Keep this screen open for
+[independent approval](#independent-approval). Enter the returned receipt
+file path, confirm the app is closed with **CLOSED**, then type **APPLY**
+exactly. A wrong confirmation cancels. The wizard removes its review copy
+when leaving the receipt step. A crash may leave the private copy behind.
+
+Read the run ID and persisted and effective results. Use **v** to verify,
+**u** to preview undo or **l** to preview layer removal. Each change requires
+its own plan, signature and confirmation. You can also reopen the wizard
+and enter a run ID. On partial failure, preserve the run and verify before
+recovery. An unknown effective result means the running app is unverified.
+If the terminal fails after a write, check standard error for the run ID
+and results. Verify that run before retrying. Undo can restart agents,
+including when removing a local override exposes an enabled board default.
+Check the launch warning before requesting approval.
+
 ## Preview private profiles in Rust
 
 Use a trusted closed snapshot with its registered project folders available.
@@ -229,6 +276,54 @@ Use `--column` with repeated `--board` or `--all` for one exact column name.
 For combined previews add `--template 'Sample Web'` to `configure` and select
 a different destination. Inspect `changes`, `matched`, `skipped`, `risks` and
 `blockers` in JSON. An empty change list can still have blockers.
+
+### Add a configuration layer
+
+Run `target/debug/kextra definitions` to list the available IDs and versions.
+Add `--json` to include dependencies and content digests. The
+[bundled definitions](core/definitions) and your own JSON files use the
+[same format](core/definition-v1.schema.json). The CLI and wizard discover
+local definitions each time you run them. MCP discovery stays bundled only.
+
+Keep your files outside version control in a directory you own with mode
+`0700`. To try the [synthetic example](examples/review-notes.json) with a
+closed snapshot, use an empty directory and a board with a Review column.
+
+```sh
+layers="${XDG_CONFIG_HOME:-$HOME/.config}/kextra/layers"
+mkdir -p -m 700 "$layers"
+cp -n examples/review-notes.json "$layers/"
+target/debug/kextra definitions
+target/debug/kextra configure --board 'Sample Web' --layer review-notes
+```
+
+The example limits Review to one agent, adds a saved prompt and includes
+Board Health through `requires`. In the wizard choose **Base profile and
+Layers**, choose destinations, leave the base off and select the local
+layer. Mark multiple layers with Space or repeat `--layer` in the CLI.
+
+Use one regular `.json` file per definition. Give it a unique lowercase ID,
+a positive integer version and a short description. Pin dependencies as
+`id@version`. The resolver includes each dependency once and orders layers
+by ID. Missing versions, cycles, shadowed IDs and conflicting writes stop
+the preview. A layer cannot override profile or exception settings.
+
+- `set` targets one exact work column. Use booleans for `autoSpawn` and
+  `handoffContext`, or 1–999999 or `null` for `maxAgents`.
+- `prompt` creates a saved prompt with ID `kextra-local-<id>`. A matching
+  prompt is unchanged. A different message or a name collision stops the
+  preview. Review prompt text before use.
+- `boardHealth` selects the shared remediation prompt. `plannotator` selects
+  the guarded approval flow. `astraDelivery` is a standalone base operation
+  selected with `--preset id@version`. Workflow permissions, checks and
+  signing stay in Rust. Files cannot execute commands or supply approval.
+
+The preview binds the resolved changes, definition versions and digests.
+Keep the selected files unchanged through verification and recovery.
+If a file changes before apply, generate and review a fresh plan.
+`remove-layer` previews removal of all layers from the verified run,
+including dependencies. It preserves the base and pre-existing matches.
+Use rollback for the entire original file. Keep previews and receipts private.
 
 ### Astra Delivery and With Plannotator approvals
 
@@ -275,8 +370,9 @@ target/debug/kextra --data "$data" --json plan --state "$state" --expires "$expi
 
 Use `set`, `copy`, `configure` or `prompts` under `plan` with the same explicit
 selection as the preview commands. Audit stays read-only. The plan command
-creates no files. Stop on `unchanged`. In the CLI, only `apply --closed` consumes a signed
-receipt and writes. The flag attests that the application is closed.
+creates no files. Stop on `unchanged`. For noninteractive writes,
+`apply --closed` consumes a signed receipt. The flag attests that the
+application is closed.
 SQLite stays read-only. Workflow writes stay blocked in snapshot mode.
 If a settings file contains a number that would lose precision on rewrite,
 planning stops. Replacements preserve the original Unix mode and group.

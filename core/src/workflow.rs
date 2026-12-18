@@ -127,7 +127,7 @@ pub(crate) fn section(text: &str) -> Result<(Option<Value>, bool)> {
     Ok((managed, !other.trim().is_empty()))
 }
 
-pub(crate) const PROMPT_REVISION: u32 = 2;
+pub const PROMPT_REVISION: u32 = 2;
 
 fn prompt(preset: &Preset, stage: &str, field: &str, layer: bool) -> Value {
     let event = match (field, stage) {

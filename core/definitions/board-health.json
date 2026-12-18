@@ -1,0 +1,7 @@
+{
+  "format": 1,
+  "id": "board-health",
+  "version": 1,
+  "description": "Board Health remediation prompt",
+  "operations": [{ "op": "boardHealth" }]
+}

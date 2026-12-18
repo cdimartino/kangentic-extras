@@ -54,6 +54,16 @@ class Stdio(unittest.TestCase):
                 self.assertEqual(json.loads(row["result"]["content"][0]["text"]), body)
         return rows[2:]
 
+    def test_private_definitions_are_not_discovered(self):
+        folder = self.home / ".config/kextra/layers"
+        folder.mkdir(mode=0o700, parents=True)
+        (folder / "canary.json").write_text(json.dumps({
+            "format": 1, "id": "canary", "version": 1, "description": "canary",
+            "operations": [{"op": "boardHealth"}]}))
+        rows = self.exchange([call("discover"), call("schema"),
+                              call("preview", board="Sample API", layer="canary")])
+        self.assertEqual(rows[-1]["error"]["code"], -32602)
+
     def health_fixture(self, db=None):
         self.sql(db or self.board, "CREATE TABLE tasks(id TEXT,display_id INTEGER,swimlane_id TEXT)",
                  "INSERT INTO tasks VALUES ('canary',1,'other0')",

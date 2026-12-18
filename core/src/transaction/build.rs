@@ -37,16 +37,14 @@ impl Body {
     }
 }
 impl Edit {
-    fn request(&self, body: &mut Body) -> Result<preview::Request> {
-        for path in self.config.iter().chain(&self.map) {
-            body.bind(path.clone())?;
-        }
+    pub fn request(&self) -> Result<preview::Request> {
         let config: config::Config = self
             .config
             .as_deref()
             .map(config::read)
             .transpose()?
             .unwrap_or_default();
+        config.validate()?;
         if self.map.is_some() && (self.config.is_some() || !matches!(self.scope, Scope::Group(_))) {
             return Err(Error::Usage);
         }
@@ -58,17 +56,22 @@ impl Edit {
                 Selection::Boards(names.clone())
             }
             Scope::All => Selection::All,
-            Scope::Group(name) => {
+            Scope::Group(name) | Scope::GroupBoards { group: name, .. } => {
                 let external: Option<config::Groups> =
                     self.map.as_deref().map(config::read).transpose()?;
-                Selection::Group(
-                    external
-                        .as_ref()
-                        .unwrap_or(&config.groups)
-                        .get(name)
-                        .ok_or(Error::Missing)?
-                        .clone(),
-                )
+                let mut members = external
+                    .as_ref()
+                    .unwrap_or(&config.groups)
+                    .get(name)
+                    .ok_or(Error::Missing)?
+                    .clone();
+                if let Scope::GroupBoards { boards, .. } = &self.scope {
+                    members.retain(|name, _| boards.contains(name));
+                    if members.is_empty() || members.len() != boards.len() {
+                        return Err(Error::Conflict);
+                    }
+                }
+                Selection::Group(members)
             }
         };
         Ok(preview::Request {
@@ -115,7 +118,9 @@ impl Engine<'_> {
                 let Action::Apply(edit) = r.plan.body.action else {
                     return Err(Error::Recovery);
                 };
-                if !matches!(&edit.operation,Operation::Configure(o) if !o.layers.is_empty()) {
+                if !matches!(&edit.operation,Operation::Configure(o) if !o.layers.is_empty())
+                    && !matches!(edit.operation, Operation::Prompts)
+                {
                     return Err(Error::Recovery);
                 }
                 applied = Some((id, r.plan.body.targets));
@@ -123,8 +128,15 @@ impl Engine<'_> {
             }
             Action::Rollback(id) => return self.inverse(body, &id),
         };
-        let mut request = edit.request(&mut body)?;
-        let workflow = matches!(&edit.operation,Operation::Configure(o) if o.preset.is_some() || !o.layers.is_empty());
+        for path in edit.config.iter().chain(&edit.map) {
+            body.bind(path.clone())?;
+        }
+        let mut request = edit.request()?;
+        let resolved = definitions::resolve(&edit.operation)?;
+        for (file, stamp) in &resolved.files {
+            body.sources.insert(file.clone(), json!(stamp));
+        }
+        let workflow = resolved.workflow();
         if workflow {
             body.layer_version = crate::workflow::PROMPT_REVISION;
         }
@@ -169,7 +181,7 @@ impl Engine<'_> {
                 .map(config::parse)
                 .transpose()?
                 .unwrap_or_else(|| json!({}));
-            if matches!(edit.operation, Operation::Prompts) && local.get("prompts").is_none() {
+            if resolved.prompts() && local.get("prompts").is_none() {
                 body.bind(folder.join(".kangentic/config.json"))?;
             }
             let capabilities = if workflow {
@@ -199,7 +211,7 @@ impl Engine<'_> {
                 preview: Value::Null,
             });
         }
-        let reports = preview::compose(&store, &request, workflow, |id, _| {
+        let reports = preview::compose_resolved(&store, &request, &resolved, workflow, |id, _| {
             locals.get(id).cloned().ok_or(Error::Invalid)
         })?;
         if let Some((id, targets)) = &applied {
@@ -208,7 +220,7 @@ impl Engine<'_> {
                 return Err(Error::Recovery);
             }
         }
-        for (i, mut report) in reports.into_iter().enumerate() {
+        for (i, (board, mut report)) in reports.into_iter().enumerate() {
             let t = &mut body.targets[i];
             if t.board != report.board_id || !report.blockers.is_empty() {
                 return Err(Error::Blocked);
@@ -240,6 +252,11 @@ impl Engine<'_> {
                         json!({})
                     });
                 }
+                for c in &report.changes {
+                    if c.field == "autoSpawn" && c.proposed == true {
+                        report.risks.insert(format!("automatic start {}", c.target));
+                    }
+                }
                 report.matched.clear();
                 report.confirmation_required = !report.changes.is_empty();
             }
@@ -260,6 +277,14 @@ impl Engine<'_> {
             t.after = bytes.as_deref().map(hash);
             t.preview = json!(report);
             patch::verify(&t.preview, bytes.as_deref())?;
+            if applied.is_some() && !request.config.policy.is_empty() {
+                let restored = bytes
+                    .as_deref()
+                    .map(config::parse)
+                    .transpose()?
+                    .unwrap_or_else(|| json!({}));
+                preview::audit_removal(&board, &request.config.policy, &restored)?;
+            }
             outputs.push(bytes);
         }
         body.validate_sources()?;

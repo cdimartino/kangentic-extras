@@ -703,6 +703,13 @@ fn event_prompts_are_versioned_reversible_and_scoped() {
             assert_eq!(bodies.len(), 6);
             match stage {
                 1 => {
+                    assert_eq!(
+                        bodies
+                            .iter()
+                            .map(|s| s.matches("Start interactive native /plan").count())
+                            .sum::<usize>(),
+                        1
+                    );
                     assert!(text("turnEnd").contains("</proposed_plan>"));
                     assert!(text("recovery").contains("without turn text"));
                     assert_eq!(text("turnEnd").contains("native owner approval"), !layer);
@@ -797,6 +804,83 @@ fn orphan_approval_wait_blocks_layer_before_writes() {
     }
 }
 
+#[test]
+fn interactive_batches_are_exact_scoped_and_reversible() {
+    for live in [false, true] {
+        let f = Fixture::new(live);
+        let e = f.engine();
+        let Action::Apply(mut edit) = f.edit() else {
+            unreachable!()
+        };
+        let cfg = f.data.join("profile.json");
+        fs::write(
+            &cfg,
+            br#"{"version":1,"groups":{"pair":{"a":"Planning","b":"Executing"}}}"#,
+        )
+        .unwrap();
+        edit.config = Some(cfg);
+        edit.scope = Scope::GroupBoards {
+            group: "pair".into(),
+            boards: vec!["a".into()],
+        };
+        if !live {
+            edit.operation = Operation::SetColumns {
+                columns: vec!["Planning".into(), "Executing".into()],
+                fields: config::settings(&["autoSpawn=true".into()]).unwrap(),
+            };
+        }
+        let op = Action::Apply(edit);
+        let approve = |review: Review| {
+            let copy = review.plan.review_copy(&f.state).unwrap();
+            let path = f.state.join(copy.name());
+            let plan: Plan = config::read(&path).unwrap();
+            drop(copy);
+            assert!(!path.exists());
+            let signature = hex(f
+                .key
+                .sign(format!("kextra-human-v1:{}", plan.digest()).as_bytes())
+                .as_ref());
+            let receipt = Receipt { plan, signature };
+            assert!(receipt.matches(&review.plan));
+            let report = e.apply(&receipt).unwrap();
+            assert!(!report.failed());
+            assert_eq!(report.completed, ["a"]);
+            assert_eq!(
+                e.verify(report.run_id()).unwrap().persisted["a"],
+                Evidence::Verified
+            );
+            assert!(!f.file("b").exists());
+            report.run
+        };
+        let batch = e.review(op.clone(), 20).unwrap();
+        assert_eq!(batch.previews.len(), 1);
+        if !live {
+            assert_eq!(batch.previews[0].changes.len(), 2);
+        }
+        let run = approve(batch);
+        assert!(e.review(op.clone(), 20).unwrap().plan.unchanged());
+        let undo = e.review(Action::Rollback(run.clone()), 20).unwrap();
+        assert!(undo.restores[0].original_hash.is_none());
+        assert_eq!(
+            undo.restores[0].current_hash.as_ref().unwrap(),
+            &hash(&fs::read(f.file("a")).unwrap())
+        );
+        approve(undo);
+        assert!(!f.file("a").exists());
+        if live {
+            let id = approve(e.review(op, 20).unwrap());
+            let removal = e.review(Action::RemoveLayer(id), 20).unwrap();
+            assert!(
+                removal.previews[0]
+                    .changes
+                    .iter()
+                    .any(|c| c.proposed == "native")
+            );
+            approve(removal);
+        }
+    }
+}
+
 // Exercise the actual stdio dispatcher with the test-only adapter. No trust
 // key, live inventory or clock override is exposed by the executable.
 impl Fixture {
@@ -884,6 +968,29 @@ fn mcp_independent_delivery_and_recovery() {
         }
     }
 }
+
+#[test]
+fn restored_values_omit_unrelated_settings_and_distinguish_absence() {
+    let f = Fixture::new(false);
+    let file = f.file("a");
+    fs::write(
+        &file,
+        br#"{"keep":"unrelated","columns":[{"id":"1","other":true}]}"#,
+    )
+    .unwrap();
+    let applied = f.apply(f.edit());
+    let batch = f
+        .engine()
+        .review(Action::Rollback(applied.run), 20)
+        .unwrap();
+    let changes = &batch.restores[0].changes;
+    assert_eq!(changes.len(), 1);
+    assert_eq!(changes[0].pointer, "/columns/0/autoSpawn");
+    assert_eq!(changes[0].current, Some(json!(true)));
+    assert!(changes[0].original.is_none());
+}
+
+mod keyboard;
 
 #[test]
 fn mcp_rejects_changed_authority_target_and_state() {

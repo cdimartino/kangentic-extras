@@ -103,6 +103,7 @@
             "properties": {
               "name": {
                 "enum": [
+                  "definitions",
                   "health",
                   "mcp",
                   "list",
@@ -128,6 +129,23 @@
         },
         "options": {
           "$ref": "#/$defs/strings"
+        }
+      }
+    },
+    "definitions": {
+      "type": "array",
+      "items": {
+        "type":"object",
+        "additionalProperties":false,
+        "required":["id","version","description","base","local","requires","digest"],
+        "properties":{
+          "id":{"$ref":"#/$defs/text"},
+          "description":{"$ref":"#/$defs/text"},
+          "version":{"type":"integer","minimum":1},
+          "base":{"type":"boolean"},
+          "local":{"type":"boolean"},
+          "requires":{"$ref":"#/$defs/strings"},
+          "digest":{"type":"string","pattern":"^[a-f0-9]{64}$"}
         }
       }
     },
@@ -422,6 +440,7 @@
     "preview": {
       "type": "object",
       "properties": {
+        "definitions":{"type":"object","additionalProperties":{"type":"string","pattern":"^[a-f0-9]{64}$"}},
         "board_id": {
           "type": "string",
           "minLength": 1
@@ -560,6 +579,7 @@
     }
   },
   "oneOf": [
+    {"required":["definitions"]},
     {"required":["health","transition"]},
     {
       "required": [

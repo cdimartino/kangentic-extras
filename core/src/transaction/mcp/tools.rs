@@ -176,7 +176,7 @@ impl Server<'_> {
             && (e.map.is_some()
                 || e.config.as_deref() != self.config
                 || !matches!(&e.scope,Scope::Boards(names) if names.len()==1)
-                || !matches!(e.operation, Operation::Configure(_)))
+                || !matches!(&e.operation, Operation::Configure(o) if o.directory.is_none() && crate::workflow::validate(o).is_ok()))
         {
             return Err(Error::Approval);
         }
@@ -277,6 +277,7 @@ impl Server<'_> {
                 let string = |k: &str| a[k].as_str().map(str::to_owned);
                 let boards = vec![string("board").ok_or(Error::Usage)?];
                 let options = preview::Configure {
+                    directory: None,
                     template: string("template"),
                     profile: string("profile"),
                     preset: string("preset"),
