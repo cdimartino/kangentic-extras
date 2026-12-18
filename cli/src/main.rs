@@ -30,6 +30,28 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Action {
+    /// Assess closed snapshots. Repeat only for a bounded number of foreground polls.
+    Health {
+        board: String,
+        #[arg(long)]
+        compare: Vec<String>,
+        #[arg(long,value_parser=clap::value_parser!(u32).range(2..=3600))]
+        monitor: Option<u32>,
+    },
+    /// Serve MCP over stdin/stdout for a closed snapshot
+    Mcp {
+        #[arg(long)]
+        state: PathBuf,
+        /// Parent directory containing registered board folders
+        #[arg(long)]
+        root: PathBuf,
+        #[arg(long)]
+        config: Option<PathBuf>,
+        #[arg(long)]
+        write: bool,
+        #[arg(long)]
+        closed: bool,
+    },
     /// List active work columns
     List {
         #[arg(long, conflicts_with = "all")]
@@ -141,6 +163,41 @@ fn run(cli: Cli, machine: bool) -> Result<Value> {
             return Err(Error::Usage);
         }
     }
+    if let Action::Health {
+        board,
+        compare,
+        monitor,
+    } = cli.command
+    {
+        let names = std::iter::once(board).chain(compare).collect::<Vec<_>>();
+        let mut baseline = kextra_core::health::Monitor::default();
+        let polls = monitor.unwrap_or(1);
+        for i in 1..=polls {
+            let store = Store::open(&dir)?;
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_err(|_| Error::Invalid)?
+                .as_secs();
+            let report = store.health(&names, now)?;
+            let transition = if monitor.is_some() {
+                baseline.poll(&report)
+            } else {
+                "single"
+            };
+            if !machine {
+                println!("{transition}  {report}")
+            }
+            let row = json!({"version":1,"health":report,"transition":transition});
+            if i == polls {
+                return Ok(row);
+            }
+            if machine {
+                println!("{row}")
+            }
+            std::thread::sleep(std::time::Duration::from_secs(1));
+        }
+        return Err(Error::Usage);
+    }
     let store = Store::open(&dir)?;
     Ok(match cli.command {
         Action::List { board, .. } => {
@@ -198,6 +255,32 @@ fn main() -> ExitCode {
         .take_while(|s| s != "--")
         .any(|s| s == "--agent" || s == "--json");
     let result = match Cli::try_parse() {
+        Ok(Cli {
+            data,
+            command:
+                Action::Mcp {
+                    state,
+                    root,
+                    config,
+                    write,
+                    closed,
+                },
+            ..
+        }) => {
+            let Some(data) = data else {
+                return ExitCode::from(2);
+            };
+            return match kextra_core::transaction::mcp::serve(
+                &data,
+                &state,
+                &root,
+                config.as_deref(),
+                write && closed,
+            ) {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(_) => ExitCode::FAILURE,
+            };
+        }
         Ok(cli) => run(cli, machine),
         Err(e) if e.kind() == clap::error::ErrorKind::DisplayHelp => {
             if !machine {

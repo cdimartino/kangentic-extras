@@ -92,7 +92,7 @@ class Contract(unittest.TestCase):
 
     def test_help_selection_and_paths(self):
         help_data = self.response("--help")["help"]
-        self.assertEqual([c["name"] for c in help_data["commands"]], ["list", "inspect", "diff", "configure", "audit", "copy", "set", "prompts", "plan", "remove-layer", "rollback", "apply", "verify"])
+        self.assertEqual([c["name"] for c in help_data["commands"]], ["health", "mcp", "list", "inspect", "diff", "configure", "audit", "copy", "set", "prompts", "plan", "remove-layer", "rollback", "apply", "verify"])
         self.assertIn("--data", help_data["options"])
         self.assertEqual(self.response("list", "--bad", status=2)["error"], "usage")
         self.assertEqual(self.response("list", "--all", "--board", "Sample API",
@@ -348,6 +348,12 @@ class Contract(unittest.TestCase):
         self.assertEqual(prompt["name"], title.removeprefix("# ").strip())
         self.assertEqual(prompt["message"], body.strip())
         old = dict(prompt, message=body.strip().rsplit("\n", 1)[0])
+        for clause in ("restart the full live board review", "under 120 words", "under 250 words",
+                       "inline fallback", "Reuse unchanged pending reviews", "Honor stop requests",
+                       "immediately reassess the whole board", "Never extend approval",
+                       "no turn text", "skipped alternative rule", "reviewed SHA drift",
+                       "failed card attachment", "downstream card", "obsolete owner wait"):
+            self.assertIn(clause, body)
         self.local({"prompts": [old]})
         self.assertEqual(self.preview(*args)["changes"][0]["current"], old)
         for entries, code in [([old, old], 3), ([dict(old, starter=True)], 5),

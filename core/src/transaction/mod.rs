@@ -3,6 +3,7 @@
 mod build;
 mod engine;
 mod files;
+pub mod mcp;
 mod patch;
 #[cfg(test)]
 mod tests;
@@ -166,7 +167,7 @@ fn encode<T: Serialize>(v: &T) -> Result<Vec<u8>> {
 fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
-fn hash(bytes: &[u8]) -> String {
+pub(crate) fn hash(bytes: &[u8]) -> String {
     hex(digest::digest(&digest::SHA256, bytes).as_ref())
 }
 fn validate_id(s: &str) -> Result<()> {

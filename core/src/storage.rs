@@ -106,6 +106,21 @@ impl Store {
         })
     }
 
+    pub(crate) fn snapshot<T>(
+        &self,
+        project: &Project,
+        query: impl FnOnce(&Connection) -> Result<T>,
+    ) -> Result<T> {
+        let path = self
+            .root
+            .join("projects")
+            .join(format!("{}.db", project.id));
+        if !self.files()?.contains(&path) {
+            return Err(Error::Database);
+        }
+        read(&path, query)
+    }
+
     fn lanes(
         &self,
         project: &Project,
@@ -207,9 +222,16 @@ fn columns(db: &Connection, inventory: bool) -> Result<Vec<Lane>> {
 }
 
 // Ruby fixtures use untyped columns. Always check dynamic types when decoding rows.
-fn schema(db: &Connection, table: &str, texts: &[&str], integers: &[&str]) -> Result<()> {
+pub(crate) fn schema(
+    db: &Connection,
+    table: &str,
+    texts: &[&str],
+    integers: &[&str],
+) -> Result<()> {
     // A user table named pragma_table_list can shadow the table-valued function.
     let pragma = match table {
+        "tasks" => "PRAGMA main.table_list('tasks')",
+        "health_observations" => "PRAGMA main.table_list('health_observations')",
         "projects" => "PRAGMA main.table_list('projects')",
         "swimlanes" => "PRAGMA main.table_list('swimlanes')",
         _ => return Err(Error::Schema),

@@ -8,7 +8,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 
-const STAGES: [&str; 8] = [
+pub(crate) const STAGES: [&str; 8] = [
     "To Do",
     "Planning",
     "Executing",
@@ -28,9 +28,9 @@ const ROLES: [&str; 8] = [
     "merge",
     "done",
 ];
-const ASTRA: &str = "astra-delivery@1";
+pub(crate) const ASTRA: &str = "astra-delivery@1";
 pub(crate) const LAYER: &str = "with-plannotator-approvals";
-const SURFACES: [&str; 6] = [
+pub(crate) const SURFACES: [&str; 6] = [
     "entryPrompt",
     "firstMessage",
     "turnEnd",

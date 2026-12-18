@@ -8,6 +8,8 @@
   "maxProperties": 3,
   "additionalProperties": false,
   "properties": {
+    "health": {"type":"object","required":["summary","coverage","partial","findings","critical_path","decisions"]},
+    "transition": {"enum":["single","baseline","changed","changed_incomplete","unchanged"]},
     "version": {
       "const": 1
     },
@@ -101,6 +103,8 @@
             "properties": {
               "name": {
                 "enum": [
+                  "health",
+                  "mcp",
                   "list",
                   "inspect",
                   "diff",
@@ -556,6 +560,7 @@
     }
   },
   "oneOf": [
+    {"required":["health","transition"]},
     {
       "required": [
         "error"

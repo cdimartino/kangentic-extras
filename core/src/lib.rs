@@ -2,6 +2,7 @@
 #[cfg(test)]
 extern crate self as kextra_core;
 pub mod config;
+pub mod health;
 pub mod policy;
 pub mod preview;
 mod prompts;
