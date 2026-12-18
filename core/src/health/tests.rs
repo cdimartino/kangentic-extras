@@ -1,0 +1,223 @@
+use super::*;
+use serde_json::{Value, json};
+
+fn observation(v: Value) -> Observation {
+    Observation {
+        source: "fixture".into(),
+        revision: "first".into(),
+        observed: 5000,
+        facts: serde_json::from_value(v).unwrap(),
+    }
+}
+fn card(number: u64, stage: &str, v: Value) -> Card {
+    Card {
+        id: format!("task-{number}"),
+        number,
+        stage: stage.into(),
+        observations: vec![observation(v)],
+    }
+}
+fn report(cards: Vec<Card>, time: u64) -> Report {
+    analyze(
+        BTreeMap::from([("A".into(), Some(("a".into(), Ok(cards))))]),
+        time,
+    )
+    .unwrap()
+}
+fn has(r: &Report, reason: &str) -> bool {
+    r.findings.iter().any(|f| f.evidence == reason)
+}
+
+#[test]
+fn access_requires_current_evidence() {
+    for (review, label) in [
+        ("refused", "connection refused"),
+        ("attachment_failed", "attachment failed"),
+        ("suspended", "session suspended"),
+        ("stale", "stale review"),
+        ("no_turn_text", "retry skipped without turn text"),
+    ] {
+        let r = report(vec![card(1, "Planning", json!({"review":review}))], 5000);
+        assert!(has(&r, label));
+        assert_eq!(r.partial, review == "no_turn_text");
+        assert!(r.findings[0].action.instruction.contains("proposal"));
+    }
+    let r = report(
+        vec![
+            card(1, "Planning", json!({"alternative_skipped":true})),
+            card(
+                2,
+                "Planning",
+                json!({"review":"verified","alternative_skipped":true}),
+            ),
+            card(
+                3,
+                "PR Review",
+                json!({"pr":true,"guide":true,"review":"verified","tests_passed":true,"head":"abc","reviewed":"abc"}),
+            ),
+        ],
+        5001,
+    );
+    assert_eq!(r.coverage["B1"].states["expected owner wait"], 2);
+    assert!(has(&r, "review availability unknown"));
+    assert_eq!(r.summary, "Amber");
+}
+
+#[test]
+fn stages_and_holds() {
+    let r = report(
+        vec![
+            card(
+                1,
+                "Executing",
+                json!({"scope_question":true,"deferred_to":7}),
+            ),
+            card(2, "Executing", json!({"scope_question":true})),
+            card(3, "Testing", json!({"head":"first","reviewed":"second"})),
+            card(
+                4,
+                "Testing",
+                json!({"tests_passed":true,"head":"a","reviewed":"a","owner_wait":true}),
+            ),
+            card(5, "PR Review", json!({"pr":false,"guide":false})),
+            card(6, "Done", json!({})),
+            card(7, "Executing", json!({"hold":true,"stalled":true})),
+            card(8, "Executing", json!({"stalled":true,"failures":3})),
+            card(
+                9,
+                "Testing",
+                json!({"tests_passed":true,"head":"a","reviewed":"a"}),
+            ),
+        ],
+        5000,
+    );
+    for reason in [
+        "reviewed SHA drift",
+        "missing required tests",
+        "obsolete Testing wait",
+        "missing PR",
+        "missing guided review",
+        "main verification missing",
+        "repeated failures",
+        "stalled handoff",
+    ] {
+        assert!(has(&r, reason), "{reason}")
+    }
+    assert_eq!(r.decisions, ["B1#2"]);
+    assert_eq!(r.coverage["B1"].states["deferred"], 1);
+    assert!(r.findings.iter().all(|f| {
+        !f.cards
+            .iter()
+            .any(|k| matches!(k.as_str(), "B1#7" | "B1#9"))
+    }));
+}
+
+#[test]
+fn cross_board_graph() {
+    let task = |board| {
+        card(
+            1,
+            "Executing",
+            json!({"dependencies":[{"board":board,"card":1}],"resource":"pool","change":"file"}),
+        )
+    };
+    let r = analyze(
+        BTreeMap::from([
+            (
+                "A".into(),
+                Some((
+                    "a".into(),
+                    Ok(vec![
+                        task("B"),
+                        task("B"),
+                        card(2, "Executing", json!({})),
+                        card(3, "To Do", json!({"dependencies":[{"board":"A","card":2}]})),
+                    ]),
+                )),
+            ),
+            (
+                "B".into(),
+                Some((
+                    "b".into(),
+                    Ok(vec![
+                        task("A"),
+                        card(2, "To Do", json!({"dependencies":[{"board":"C","card":1}]})),
+                    ]),
+                )),
+            ),
+            ("C".into(), None),
+        ]),
+        5000,
+    )
+    .unwrap();
+    assert!(r.partial);
+    assert_eq!(r.coverage["B1"].cards, 3);
+    assert_eq!(r.coverage["B2"].cards, 2);
+    for reason in [
+        "board unavailable",
+        "unavailable prerequisite",
+        "dependency cycle",
+        "shared resource",
+        "conflicting work",
+    ] {
+        assert!(has(&r, reason))
+    }
+    assert_eq!(r.parallel_candidates, ["B1#2"]);
+    assert_eq!(r.critical_path, ["B1#2", "B1#3"]);
+    assert_eq!(r.prerequisites["B1#3"], BTreeSet::from(["B1#2".into()]));
+    assert_eq!(r.summary, "Red");
+}
+
+#[test]
+fn selection_and_drift() {
+    let make = |rev: &str, reverse: bool, time| {
+        let mut c = card(1, "Executing", json!({"stalled":true}));
+        c.observations[0].revision = rev.into();
+        let mut cards = vec![c, card(2, "Executing", json!({"harm":true}))];
+        if reverse {
+            cards[0]
+                .observations
+                .push(observation(json!({"stalled":true})));
+            cards.reverse()
+        }
+        report(cards, time)
+    };
+    let r = make("first", false, 5000);
+    let same = make("first", true, 5001);
+    let changed = make("second", false, 5002);
+    let id = &r.findings[0].action.id;
+    assert_eq!(id, &changed.findings[0].action.id);
+    assert!(r.select(BTreeSet::from(["unknown".into()]), 5010).is_err());
+    let s = r.select(BTreeSet::from([id.clone()]), 5010).unwrap();
+    s.check(&same, id).unwrap();
+    assert!(s.check(&same, &r.findings[1].action.id).is_err());
+    assert!(s.check(&changed, id).is_err());
+    let mut replacement = card(2, "Executing", json!({"harm":true}));
+    replacement.id = "replacement".into();
+    let replaced = report(
+        vec![replacement, card(1, "Executing", json!({"stalled":true}))],
+        5002,
+    );
+    assert_ne!(id, &replaced.findings[0].action.id);
+    assert!(s.check(&replaced, id).is_err());
+    assert!(s.check(&make("first", false, 5010), id).is_err());
+    let scope = analyze(
+        BTreeMap::from([("B".into(), Some(("b".into(), Ok(vec![]))))]),
+        5002,
+    )
+    .unwrap();
+    assert!(s.check(&scope, id).is_err());
+    let mut m = Monitor::default();
+    assert_eq!(m.poll(&r), "baseline");
+    assert_eq!(m.poll(&same), "unchanged");
+    assert_eq!(m.poll(&changed), "changed");
+    assert_eq!(m.poll(&changed), "unchanged");
+    let stale = make("second", false, 9000);
+    assert!(stale.partial);
+    assert!(!has(&stale, "stalled handoff"));
+    assert_eq!(m.poll(&stale), "changed_incomplete");
+    let mut c = card(1, "Planning", json!({"review":"verified"}));
+    c.observations
+        .push(observation(json!({"review":"refused"})));
+    assert_eq!(report(vec![c], 5000).findings[0].freshness, "conflicting");
+}

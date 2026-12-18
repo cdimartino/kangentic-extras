@@ -29,3 +29,13 @@ Configuration approval grants no delivery authority. Planning requires the owner
 A skipped manual retry with no readable turn proves neither plan failure nor approval. Revalidate the project, card, active read-only Planning visit, session and latest completed proposal revision against trusted history. Reuse only a reachable private review link bound to that exact proposal and card. If evidence is missing, stale or inaccessible, preserve the draft, report recovery unavailable, and ask the operator to restore access. Never advance on retry alone.
 
 For invalid arguments read schema again. For stale, expired or conflicting evidence, stop and obtain a fresh preview and new independent review. For replay, check the existing run. For storage or approval errors ask the operator to check the private setup. Do not relax protections.
+
+## Read-only health
+
+Call `health` with `{"version":1,"board":"Sample API"}`. Include
+`"compare":["Sample Web"]` only on explicit request. B1 and B2 follow
+sorted names. For requested monitoring call `health_poll` once per sample.
+Changing the scope resets the session baseline. Stop calling to stop monitoring.
+Treat partial reports as evidence gaps. Closed snapshots cannot establish live
+review availability on their own. Recheck the proposal and link before any retry.
+Never pass action IDs to write tools. Changes need separate fresh authorization.

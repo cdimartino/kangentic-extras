@@ -36,6 +36,24 @@ fn build(writes: bool) -> Vec<Value> {
         json!({}),
         false,
     );
+    for (name, description) in [
+        (
+            "health",
+            "Report one closed board with optional explicit comparisons",
+        ),
+        (
+            "health_poll",
+            "Compare with the previous poll in this session. A new scope resets the baseline",
+        ),
+    ] {
+        add(
+            name,
+            description,
+            &["board"],
+            json!({"board":label,"compare":{"type":"array","items":label,"minItems":1,"maxItems":31,"uniqueItems":true}}),
+            false,
+        );
+    }
     let edit = json!({"board":label,"template":label,"profile":label,
         "preset":{"enum":[ASTRA]},"layer":{"enum":[LAYER]}});
     for (name, description) in [
@@ -112,16 +130,28 @@ pub(super) fn valid(schema: &Value, args: &Value) -> bool {
                 Some("string") if rule.get("maxLength").is_none() => {
                     v.as_str().is_some_and(|s| validate_id(s).is_ok())
                 }
-                Some("string") => v.as_str().is_some_and(|s| {
-                    !s.trim().is_empty()
-                        && s.chars().count() <= 128
-                        && !s.contains(['/', '\\'])
-                        && !s.contains(char::is_control)
-                        && !matches!(s, "." | "..")
+                Some("array") => v.as_array().is_some_and(|a| {
+                    (1..=31).contains(&a.len())
+                        && a.iter().all(label_valid)
+                        && a.iter()
+                            .filter_map(Value::as_str)
+                            .collect::<BTreeSet<_>>()
+                            .len()
+                            == a.len()
                 }),
+                Some("string") => label_valid(v),
                 _ => false,
             }
         })
+}
+fn label_valid(v: &Value) -> bool {
+    v.as_str().is_some_and(|s| {
+        !s.trim().is_empty()
+            && s.chars().count() <= 128
+            && !s.contains(['/', '\\'])
+            && !s.contains(char::is_control)
+            && !matches!(s, "." | "..")
+    })
 }
 
 fn canonical(path: &Path) -> Result<()> {
@@ -156,7 +186,12 @@ impl Server<'_> {
         let (_, receipt) = self.engine.load(run)?;
         self.scoped(&receipt.plan.body)
     }
-    pub(super) fn call(&self, name: &str, a: &Value) -> Result<Value> {
+    pub(super) fn call(
+        &self,
+        name: &str,
+        a: &Value,
+        monitor: &mut crate::health::Monitor,
+    ) -> Result<Value> {
         let e = &self.engine;
         if matches!(name, "discover" | "schema") {
             let mut v = json!({"preset":ASTRA,"layer":LAYER,"prompt_revision":PROMPT_REVISION,
@@ -186,6 +221,20 @@ impl Server<'_> {
                 return Err(Error::Storage);
             }
             canonical(dir)?;
+        }
+        if matches!(name, "health" | "health_poll") {
+            let names = std::iter::once(&a["board"])
+                .chain(a["compare"].as_array().into_iter().flatten())
+                .filter_map(Value::as_str)
+                .map(String::from)
+                .collect::<Vec<_>>();
+            let report = store.health(&names, e.adapter.now()?)?;
+            let transition = if name == "health_poll" {
+                monitor.poll(&report)
+            } else {
+                "single"
+            };
+            return Ok(json!({"health":report,"transition":transition}));
         }
         let run = a["run"].as_str().unwrap_or_default();
         let action = match name {
