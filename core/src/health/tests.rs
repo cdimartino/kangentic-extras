@@ -221,3 +221,91 @@ fn selection_and_drift() {
         .push(observation(json!({"review":"refused"})));
     assert_eq!(report(vec![c], 5000).findings[0].freshness, "conflicting");
 }
+
+#[test]
+fn holds_preserve_review_diagnostics() {
+    for (stage, mut facts, expected, partial) in [
+        (
+            "Planning",
+            json!({"review":"refused"}),
+            vec!["connection refused"],
+            false,
+        ),
+        (
+            "PR Review",
+            json!({"tests_passed":true,"head":"a","reviewed":"a","pr":false,"guide":false,"review":"attachment_failed"}),
+            vec!["attachment failed", "missing PR", "missing guided review"],
+            false,
+        ),
+        (
+            "PR Review",
+            json!({"tests_passed":true,"head":"a","reviewed":"a"}),
+            vec![
+                "PR unknown",
+                "guided review unknown",
+                "review availability unknown",
+            ],
+            true,
+        ),
+        ("Planning", json!({"review":"verified"}), vec![], false),
+    ] {
+        facts["hold"] = json!(true);
+        facts["stalled"] = json!(true);
+        let r = report(vec![card(1, stage, facts)], 5000);
+        assert_eq!(r.coverage["B1"].states["hold"], 1);
+        assert_eq!(r.partial, partial);
+        assert_eq!(
+            r.findings.iter().map(|f| f.evidence).collect::<Vec<_>>(),
+            expected
+        );
+        assert!(
+            r.findings
+                .iter()
+                .all(|f| f.action.authorization.contains("Advisory"))
+        );
+    }
+}
+
+#[test]
+fn assignments_survive_concurrent_diagnostics() {
+    let snapshot = |owner| {
+        report(
+            vec![
+                card(
+                    1,
+                    "Executing",
+                    json!({"scope_question":true,"deferred_to":1}),
+                ),
+                card(2, "Executing", json!({"scope_question":true})),
+                card(
+                    3,
+                    "Planning",
+                    json!({"scope_question":true,"deferred_to":owner,"review":"verified"}),
+                ),
+                card(
+                    4,
+                    "Planning",
+                    json!({"scope_question":true,"deferred_to":7,"hold":true,"review":"refused"}),
+                ),
+                card(
+                    5,
+                    "Executing",
+                    json!({"scope_question":true,"deferred_to":7,"stalled":true}),
+                ),
+            ],
+            5000,
+        )
+    };
+    let r = snapshot(7);
+    assert_eq!(r.decisions, ["B1#1", "B1#2"]);
+    assert_eq!(r.coverage["B1"].states["expected owner wait"], 1);
+    assert_eq!(r.coverage["B1"].states["hold"], 1);
+    assert_eq!(
+        serde_json::to_value(&r).unwrap()["deferrals"],
+        json!({"B1#3":"B1#7","B1#4":"B1#7","B1#5":"B1#7"})
+    );
+    let mut monitor = Monitor::default();
+    assert_eq!(monitor.poll(&r), "baseline");
+    assert_eq!(monitor.poll(&snapshot(8)), "changed");
+    assert_eq!(monitor.poll(&snapshot(8)), "unchanged");
+}

@@ -56,7 +56,7 @@ impl Report {
             },
         })
     }
-    pub(super) fn diagnose(&mut self, k: &str, n: &Node) -> &'static str {
+    pub(super) fn diagnose(&mut self, board: &str, k: &str, n: &Node) -> &'static str {
         let f = &n.facts;
         if n.freshness != "fresh" {
             self.gap(k, "current evidence unavailable", n.freshness);
@@ -88,15 +88,23 @@ impl Report {
                 "Verify impact and seek immediate owner intervention",
             )
         }
-        if f.scope_question && f.deferred_to.is_none_or(|v| v == 0) {
-            add(
-                self,
-                P2,
-                "unresolved scope",
-                "Delivery boundary unclear",
-                "Confirm assignment before expanding scope",
-            );
-            self.decisions.push(k.into());
+        if f.scope_question {
+            let owner = f
+                .deferred_to
+                .filter(|&id| id > 0)
+                .map(|id| format!("{board}#{id}"));
+            if let Some(owner) = owner.filter(|id| id != k) {
+                self.deferrals.insert(k.into(), owner);
+            } else {
+                add(
+                    self,
+                    P2,
+                    "unresolved scope",
+                    "Delivery boundary unclear",
+                    "Confirm assignment before expanding scope",
+                );
+                self.decisions.push(k.into());
+            }
         }
         if matches!(n.stage, "Testing" | "PR Review" | "Merge" | "Done") {
             if f.tests_passed != Some(true) {
@@ -151,36 +159,6 @@ impl Report {
             );
             self.partial = true
         }
-        if f.hold {
-            return "hold";
-        }
-        if f.failures >= 2 {
-            add(
-                self,
-                P1,
-                "repeated failures",
-                "Work may be stuck in a loop",
-                CHECK,
-            )
-        }
-        if f.stalled {
-            add(
-                self,
-                P1,
-                "stalled handoff",
-                "Downstream work blocked",
-                CHECK,
-            )
-        }
-        if n.stage == "Testing" && f.owner_wait && f.tests_passed == Some(true) {
-            add(
-                self,
-                P2,
-                "obsolete Testing wait",
-                "Passing work delayed",
-                "Check automatic Testing transition and current checks",
-            )
-        }
         if n.stage == "PR Review" {
             for (flag, label, unknown) in [
                 (f.pr, "missing PR", "PR unknown"),
@@ -222,12 +200,41 @@ impl Report {
                     )
                 }
             }
-            if self.findings.len() == start {
-                return "expected owner wait";
-            }
+        }
+        if f.hold {
+            return "hold";
+        }
+        if f.failures >= 2 {
+            add(
+                self,
+                P1,
+                "repeated failures",
+                "Work may be stuck in a loop",
+                CHECK,
+            )
+        }
+        if f.stalled {
+            add(
+                self,
+                P1,
+                "stalled handoff",
+                "Downstream work blocked",
+                CHECK,
+            )
+        }
+        if n.stage == "Testing" && f.owner_wait && f.tests_passed == Some(true) {
+            add(
+                self,
+                P2,
+                "obsolete Testing wait",
+                "Passing work delayed",
+                "Check automatic Testing transition and current checks",
+            )
         }
         if self.findings.len() != start {
             "attention"
+        } else if matches!(n.stage, "Planning" | "PR Review") {
+            "expected owner wait"
         } else if f.scope_question {
             "deferred"
         } else if n.stage == "Done" {

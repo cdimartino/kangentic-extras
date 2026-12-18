@@ -94,6 +94,31 @@ class Stdio(unittest.TestCase):
         self.sql(self.board, "UPDATE health_observations SET facts='invalid'")
         self.assertTrue(self.response("health", board)["health"]["partial"])
 
+    def test_scope_and_review_delivery(self):
+        self.health_fixture()
+        board = "Sample API"
+        self.sql(self.board, "UPDATE swimlanes SET name='Planning' WHERE id='other0'")
+        for owner, review, held, reason in [
+                (1, "verified", False, "unresolved scope"),
+                (None, "verified", False, "unresolved scope"),
+                (7, "verified", False, "expected owner wait"),
+                (7, "refused", True, "connection refused")]:
+            facts = json.dumps(dict(scope_question=True, deferred_to=owner, review=review,
+                                    hold=held, stalled=held))
+            self.sql(self.board, f"UPDATE health_observations SET facts='{facts}'")
+            report = self.response("health", board)
+            row, = self.exchange([call("health", board=board)])
+            self.assertEqual(row["result"]["structuredContent"], report)
+            health = report["health"]
+            self.assertEqual(health["decisions"], [] if owner == 7 else ["B1#1"])
+            self.assertEqual(health["deferrals"], {"B1#1": "B1#7"} if owner == 7 else {})
+            human = self.invoke(contract.CLI, "health", board)
+            self.assertEqual("B1#1 deferred to B1#7" in human, owner == 7)
+            for output in (human, json.dumps(report)):
+                self.assertIn(reason, output)
+                self.assertNotIn("canary", output)
+                self.assertNotIn("stalled handoff", output)
+
     def test_foreground_monitor(self):
         self.health_fixture()
         command = [contract.CLI, "--json", "health", "Sample API"]

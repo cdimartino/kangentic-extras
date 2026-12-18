@@ -57,6 +57,7 @@ pub struct Report {
     pub prerequisites: BTreeMap<String, BTreeSet<String>>,
     pub parallel_candidates: Vec<String>,
     pub findings: Vec<Finding>,
+    pub deferrals: BTreeMap<String, String>,
     pub decisions: Vec<String>,
     state: String,
     #[serde(skip)]
@@ -238,7 +239,7 @@ fn analyze(boards: Boards, now: u64) -> Result<Report> {
             }
             c.cards += 1;
             *c.columns.entry(n.stage).or_default() += 1;
-            let state = r.diagnose(&key, &n);
+            let state = r.diagnose(&alias, &key, &n);
             *c.states.entry(state).or_default() += 1;
             nodes.insert(key, n);
         }
@@ -329,6 +330,9 @@ impl std::fmt::Display for Report {
                 a.rollback,
                 a.authorization
             )?;
+        }
+        for (source, owner) in &self.deferrals {
+            writeln!(out, "{source} deferred to {owner}")?;
         }
         write!(out, "Scope decisions {:?}", self.decisions)
     }

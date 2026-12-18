@@ -406,6 +406,12 @@ old cannot establish health. A verified review means the source checked
 owner access for the current proposal. The reader cannot verify a live URL,
 CI, remote integration or owner authority. Missing observations remain unknown.
 
+A hold suppresses stall warnings while review delivery checks still run.
+For a scope question, `deferred_to` names another positive card number on
+the same board. The report's `deferrals` map preserves source and owner
+references alongside other findings. A missing or self-assignment leaves
+the question in `decisions`.
+
 The default exits after one report. Monitoring uses 2–3600 foreground samples
 one second apart. Interrupt to stop early. JSON mode emits one object per
 sample. Only material transitions change the in-memory baseline. A change with
