@@ -143,7 +143,7 @@ fn normalize(card: Card, now: u64) -> (Node, String) {
     let mut conflict = false;
     for o in card.observations {
         let key = (o.source, o.revision);
-        if key.0.is_empty() || key.1.is_empty() {
+        if key.0.trim().is_empty() || key.1.trim().is_empty() {
             conflict = true
         }
         let (time, variants) = evidence

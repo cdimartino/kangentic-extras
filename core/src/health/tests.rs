@@ -64,6 +64,18 @@ fn access_requires_current_evidence() {
 }
 
 #[test]
+fn blank_evidence_identity_cannot_establish_access() {
+    for (source, revision) in [(" ", "one"), ("fixture", "\t")] {
+        let mut c = card(1, "Planning", json!({"review":"verified"}));
+        c.observations[0].source = source.into();
+        c.observations[0].revision = revision.into();
+        let r = report(vec![c], 5000);
+        assert!(r.partial);
+        assert!(has(&r, "review availability unknown"));
+    }
+}
+
+#[test]
 fn stages_and_holds() {
     let r = report(
         vec![
@@ -318,6 +330,7 @@ fn only_verified_done_clears_cross_board_chain() {
         (json!({"tests_passed":null}), false, false),
         (json!({"head":null,"reviewed":null}), false, false),
         (json!({"head":"","reviewed":""}), false, false),
+        (json!({"head":"  ","reviewed":"  "}), false, false),
         (json!({"reviewed":"b"}), false, false),
         (json!({"integrated":false}), false, false),
         (json!({}), true, false),

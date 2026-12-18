@@ -130,13 +130,17 @@ class Stdio(unittest.TestCase):
                  """UPDATE health_observations SET facts='{"dependencies":[{"board":"Sample Web","card":2}]}'""")
         valid = dict(integrated=True, tests_passed=True, head="canary", reviewed="canary")
         for patch, age in [({"tests_passed": False}, 0), ({"tests_passed": None}, 0),
-                           ({"reviewed": "old"}, 0), ({"head": None}, 0), ({}, 7200), ({}, 0)]:
+                           ({"reviewed": "old"}, 0), ({"head": None}, 0),
+                           ({"head": "  ", "reviewed": "  "}, 0), ({}, 7200), ({}, 0)]:
             facts = json.dumps({**valid, **patch})
             self.sql(other, f"UPDATE health_observations SET facts='{facts}',observed=strftime('%s','now')-{age}")
             report = self.response("health", "Sample API", "--compare", "Sample Web")
             row, = self.exchange([call("health", board="Sample API", compare=["Sample Web"])])
             self.assertEqual(report, row["result"]["structuredContent"])
             health = report["health"]
+            if patch.get("head") == "  ":
+                self.assertTrue(health["partial"])
+                self.assertIn("missing revision", [f["evidence"] for f in health["findings"]])
             blocked = bool(patch or age)
             self.assertEqual(health["parallel_candidates"], [] if blocked else ["B1#1"])
             self.assertEqual(health["critical_path"], ["B2#2", "B1#1"] if blocked else [])

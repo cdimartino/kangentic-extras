@@ -126,7 +126,7 @@ impl Report {
                 self.partial |= f.tests_passed.is_none()
             }
             match (&f.head, &f.reviewed) {
-                (Some(h), Some(v)) if !h.is_empty() && !v.is_empty() => {
+                (Some(h), Some(v)) if !h.trim().is_empty() && !v.trim().is_empty() => {
                     if h != v {
                         add(
                             self,
@@ -252,7 +252,7 @@ impl Node {
             && self.freshness == "fresh"
             && f.integrated == Some(true)
             && f.tests_passed == Some(true)
-            && f.head.as_ref().is_some_and(|h| !h.is_empty())
+            && f.head.as_ref().is_some_and(|h| !h.trim().is_empty())
             && f.head == f.reviewed
     }
 }
