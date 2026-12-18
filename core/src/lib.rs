@@ -1,5 +1,6 @@
 //! Read-only access to closed Kangentic snapshots.
 pub mod config;
+pub mod health;
 pub mod policy;
 pub mod preview;
 mod prompts;

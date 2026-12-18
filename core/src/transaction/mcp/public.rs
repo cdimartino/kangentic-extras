@@ -119,6 +119,9 @@ pub(super) fn schema(name: &str) -> Value {
     let count = json!({"type":"integer","minimum":0});
     let flag = json!({"type":"boolean"});
     let mut fields = match name {
+        "health" | "health_poll" => {
+            json!({"health":{"type":"object","required":["summary","coverage","partial","findings","critical_path","decisions"]},"transition":{"enum":["single","baseline","changed","changed_incomplete","unchanged"]}})
+        }
         "discover" | "schema" => json!({
             "preset":{"const":ASTRA},"layer":{"const":LAYER},"prompt_revision":{"const":PROMPT_REVISION},
             "stages":{"const":STAGES},"events":{"const":SURFACES},"writes":flag,"workflow_apply":flag,

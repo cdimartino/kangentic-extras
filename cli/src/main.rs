@@ -23,6 +23,14 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Action {
+    /// Assess closed snapshots. Repeat only for a bounded number of foreground polls.
+    Health {
+        board: String,
+        #[arg(long)]
+        compare: Vec<String>,
+        #[arg(long,value_parser=clap::value_parser!(u32).range(2..=3600))]
+        monitor: Option<u32>,
+    },
     /// Serve MCP over stdin/stdout for a closed snapshot
     Mcp {
         #[arg(long)]
@@ -133,6 +141,41 @@ fn run(cli: Cli, machine: bool) -> Result<Value> {
             | Action::Verify { .. }
     ) {
         return transaction::run(&dir, cli.command, machine);
+    }
+    if let Action::Health {
+        board,
+        compare,
+        monitor,
+    } = cli.command
+    {
+        let names = std::iter::once(board).chain(compare).collect::<Vec<_>>();
+        let mut baseline = kextra_core::health::Monitor::default();
+        let polls = monitor.unwrap_or(1);
+        for i in 1..=polls {
+            let store = Store::open(&dir)?;
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_err(|_| Error::Invalid)?
+                .as_secs();
+            let report = store.health(&names, now)?;
+            let transition = if monitor.is_some() {
+                baseline.poll(&report)
+            } else {
+                "single"
+            };
+            if !machine {
+                println!("{transition}  {report}")
+            }
+            let row = json!({"version":1,"health":report,"transition":transition});
+            if i == polls {
+                return Ok(row);
+            }
+            if machine {
+                println!("{row}")
+            }
+            std::thread::sleep(std::time::Duration::from_secs(1));
+        }
+        return Err(Error::Usage);
     }
     let store = Store::open(&dir)?;
     Ok(match cli.command {

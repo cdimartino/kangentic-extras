@@ -45,6 +45,7 @@ fn error(id: &Value, code: i32, message: &str) -> Value {
 
 impl Server<'_> {
     pub(super) fn run(&self, mut input: impl BufRead, mut output: impl Write) -> io::Result<()> {
+        let mut monitor = crate::health::Monitor::default();
         let mut phase = Phase::New;
         let mut line = Vec::new();
         loop {
@@ -66,7 +67,7 @@ impl Server<'_> {
                 error(&Value::Null, -32700, "Incomplete frame")
             } else {
                 match config::parse::<Value>(&line) {
-                    Ok(request) => self.dispatch(&mut phase, &request),
+                    Ok(request) => self.dispatch(&mut monitor, &mut phase, &request),
                     Err(_) => error(&Value::Null, -32700, "Parse error"),
                 }
             };
@@ -77,7 +78,12 @@ impl Server<'_> {
             }
         }
     }
-    fn dispatch(&self, phase: &mut Phase, r: &Value) -> Value {
+    fn dispatch(
+        &self,
+        monitor: &mut crate::health::Monitor,
+        phase: &mut Phase,
+        r: &Value,
+    ) -> Value {
         let id = &r["id"];
         let invalid = error(&Value::Null, -32600, "Invalid request");
         if r["jsonrpc"] != "2.0"
@@ -157,7 +163,7 @@ impl Server<'_> {
                 if !tools::valid(&tool["inputSchema"], args) {
                     return bad;
                 }
-                let mut body = match self.call(name, args) {
+                let mut body = match self.call(name, args, monitor) {
                     Ok(v) => v,
                     Err(Error::Cycle(_)) => json!({"error":"cycle"}),
                     Err(e) => json!({"error":e}),

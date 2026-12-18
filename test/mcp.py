@@ -54,6 +54,153 @@ class Stdio(unittest.TestCase):
                 self.assertEqual(json.loads(row["result"]["content"][0]["text"]), body)
         return rows[2:]
 
+    def health_fixture(self, db=None):
+        self.sql(db or self.board, "CREATE TABLE tasks(id TEXT,display_id INTEGER,swimlane_id TEXT)",
+                 "INSERT INTO tasks VALUES ('canary',1,'other0')",
+                 "CREATE TABLE health_observations(task_id TEXT,source TEXT,revision TEXT,observed INTEGER,facts TEXT)",
+                 """INSERT INTO health_observations VALUES
+                 ('canary','private','one',strftime('%s','now'),'{"stalled":true}')""",
+                 "INSERT INTO health_observations SELECT * FROM health_observations")
+
+    def test_health(self):
+        self.health_fixture()
+        board = "Sample API"
+        report = self.response("health", board)
+        self.assertEqual(report["health"]["coverage"]["B1"]["cards"], 1)
+        self.assertEqual(report["health"]["findings"][0]["evidence"], "stalled handoff")
+        self.assertIn("stalled handoff", self.invoke(contract.CLI, "health", board))
+        self.response("health", board, "--compare", board, status=2)
+        self.response("health", board, "--monitor", "1", status=2)
+        poll = call("health_poll", board=board)
+        rows = self.exchange([rpc("tools/list", {}), call("health", board=board), poll, poll,
+                              call("health_poll", board=board, compare=["Sample Web"]),
+                              call("health", board=board, compare=["../canary"]),
+                              call("health", board=board, approved=True)])
+        tools = {t["name"]: t for t in rows[0]["result"]["tools"]}
+        for name in ("health", "health_poll"):
+            self.assertTrue(tools[name]["annotations"]["readOnlyHint"])
+        bodies = [r["result"]["structuredContent"] for r in rows[1:5]]
+        self.assertEqual(report, bodies[0])
+        self.assertEqual([b["transition"] for b in bodies], ["single", "baseline", "unchanged", "baseline"])
+        self.assertTrue(bodies[-1]["health"]["partial"])
+        self.assertEqual(bodies[-1]["health"]["coverage"]["B2"]["status"], "unavailable")
+        for row in rows[-2:]:
+            self.assertEqual(row["error"]["code"], -32602)
+        if contract.VALIDATOR:
+            for body in bodies:
+                contract.Draft202012Validator(tools["health"]["outputSchema"]).validate(body)
+        self.sql(self.board, "INSERT INTO tasks SELECT * FROM tasks")
+        self.assertEqual(self.response("health", board), report)
+        self.sql(self.board, "UPDATE health_observations SET facts='invalid'")
+        self.assertTrue(self.response("health", board)["health"]["partial"])
+
+    def test_scope_and_review_delivery(self):
+        self.health_fixture()
+        board = "Sample API"
+        self.sql(self.board, "UPDATE swimlanes SET name='Planning' WHERE id='other0'")
+        for owner, review, held, reason in [
+                (1, "verified", False, "unresolved scope"),
+                (None, "verified", False, "unresolved scope"),
+                (7, "verified", False, "expected owner wait"),
+                (7, "refused", True, "connection refused")]:
+            facts = json.dumps(dict(scope_question=True, deferred_to=owner, review=review,
+                                    hold=held, stalled=held))
+            self.sql(self.board, f"UPDATE health_observations SET facts='{facts}'")
+            report = self.response("health", board)
+            row, = self.exchange([call("health", board=board)])
+            self.assertEqual(row["result"]["structuredContent"], report)
+            health = report["health"]
+            self.assertEqual(health["decisions"], [] if owner == 7 else ["B1#1"])
+            self.assertEqual(health["deferrals"], {"B1#1": "B1#7"} if owner == 7 else {})
+            human = self.invoke(contract.CLI, "health", board)
+            self.assertEqual("B1#1 deferred to B1#7" in human, owner == 7)
+            for output in (human, json.dumps(report)):
+                self.assertIn(reason, output)
+                self.assertNotIn("canary", output)
+                self.assertNotIn("stalled handoff", output)
+
+    def test_verified_prerequisite(self):
+        self.health_fixture()
+        other = self.board.with_name("p1.db")
+        self.sql(self.index, "UPDATE projects SET ssh_host=NULL")
+        self.health_fixture(other)
+        self.sql(other, "UPDATE tasks SET display_id=2,swimlane_id='last'")
+        self.sql(self.board, "UPDATE swimlanes SET name='To Do' WHERE id='first'",
+                 "UPDATE tasks SET swimlane_id='first'",
+                 """UPDATE health_observations SET facts='{"dependencies":[{"board":"Sample Web","card":2}]}'""")
+        valid = dict(integrated=True, tests_passed=True, head="canary", reviewed="canary")
+        for patch, age in [({"tests_passed": False}, 0), ({"tests_passed": None}, 0),
+                           ({"reviewed": "old"}, 0), ({"head": None}, 0),
+                           ({"head": "  ", "reviewed": "  "}, 0), ({}, 7200), ({}, 0)]:
+            facts = json.dumps({**valid, **patch})
+            self.sql(other, f"UPDATE health_observations SET facts='{facts}',observed=strftime('%s','now')-{age}")
+            report = self.response("health", "Sample API", "--compare", "Sample Web")
+            row, = self.exchange([call("health", board="Sample API", compare=["Sample Web"])])
+            self.assertEqual(report, row["result"]["structuredContent"])
+            health = report["health"]
+            if patch.get("head") == "  ":
+                self.assertTrue(health["partial"])
+                self.assertIn("missing revision", [f["evidence"] for f in health["findings"]])
+            blocked = bool(patch or age)
+            self.assertEqual(health["parallel_candidates"], [] if blocked else ["B1#1"])
+            self.assertEqual(health["critical_path"], ["B2#2", "B1#1"] if blocked else [])
+
+    def test_conflicting_polls(self):
+        self.health_fixture()
+        state = self.home / "state"
+        state.mkdir(mode=0o700, exist_ok=True)
+        for mcp in (False, True):
+            self.sql(self.board, "UPDATE health_observations SET facts='{}'",
+                     """UPDATE health_observations SET facts='{"failures":2,"harm":false}' WHERE rowid=2""")
+            args = (["--data", self.data, "mcp", "--root", self.home, "--state", state] if mcp
+                    else ["--json", "health", "Sample API", "--monitor", "3"])
+            with subprocess.Popen([contract.CLI, *args], env=self.env, text=True,
+                                  stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as proc:
+                if mcp:
+                    init = rpc("initialize", dict(protocolVersion="2025-06-18", capabilities={},
+                                                  clientInfo=dict(name="fixture", version="1")), 0)
+                    print(json.dumps(init), file=proc.stdin, flush=True)
+                    self.assertIn("result", json.loads(proc.stdout.readline()))
+                    print(json.dumps(dict(jsonrpc="2.0", method="notifications/initialized")), file=proc.stdin)
+                for expected in ("baseline", "changed_incomplete", "unchanged"):
+                    if mcp:
+                        print(json.dumps(call("health_poll", board="Sample API")), file=proc.stdin, flush=True)
+                    line = proc.stdout.readline()
+                    self.assertNotIn("harm", line)
+                    row = json.loads(line)
+                    body = row["result"]["structuredContent"] if mcp else row
+                    self.assertTrue(body["health"]["partial"])
+                    self.assertEqual(body["transition"], expected)
+                    if expected == "baseline":
+                        self.sql(self.board, """UPDATE health_observations SET facts='{"failures":2,"harm":true}' WHERE rowid=2""")
+                self.assertEqual(proc.communicate(timeout=5), ("", ""))
+                self.assertEqual(proc.returncode, 0)
+
+    def test_foreground_monitor(self):
+        self.health_fixture()
+        command = [contract.CLI, "--json", "health", "Sample API"]
+        if "--deny-io" in sys.argv:
+            command = ["sandbox-exec", "-p", "(version 1)(allow default)(deny network*)(deny file-write*)",
+                       *command]
+        self.invoke(*command)
+        with subprocess.Popen([*command, "--monitor", "3"], env=self.env, text=True,
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE) as proc:
+            first = json.loads(proc.stdout.readline())
+            self.assertEqual(first["transition"], "baseline")
+            self.sql(self.board, "UPDATE health_observations SET facts='{}',revision='two'")
+            before = self.snapshot()
+            text, err = proc.communicate(timeout=8)
+            self.assertEqual(proc.returncode, 0, err)
+            self.assertEqual([json.loads(line)["transition"] for line in text.splitlines()],
+                             ["changed", "unchanged"])
+            self.assertEqual(before, self.snapshot())
+        with subprocess.Popen([*command, "--monitor", "30"], env=self.env, text=True,
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE) as proc:
+            self.assertTrue(proc.stdout.readline())
+            proc.terminate()
+            proc.wait(timeout=3)
+        self.assertEqual(before, self.snapshot())
+
     def test_transport_and_capabilities(self):
         malformed = ["{", "x" * 70000, '{"id":1,"id":2}', "[]",
                      rpc("tools/call", []), rpc("invalid", {}),
