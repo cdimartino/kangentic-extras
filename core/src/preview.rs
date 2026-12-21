@@ -194,6 +194,19 @@ pub fn remove_layer(applied: &Preview, observed: &Preview) -> Result<Vec<Change>
     {
         return Err(Error::Conflict);
     }
+    // A prompt upgrade does not authorize restoring pre-existing private gates.
+    // Removing only the prompts would leave approval behavior inconsistent.
+    if applied
+        .changes
+        .iter()
+        .any(|c| c.source == workflow::LAYER && workflow::surface(&c.field))
+        && applied
+            .matched
+            .iter()
+            .any(|c| c.source == workflow::LAYER && c.field == "wait" && c.current == "plannotator")
+    {
+        return Err(Error::Conflict);
+    }
     let mut undo = vec![];
     for edit in applied.changes.iter().chain(&applied.matched).filter(|c| {
         c.source == workflow::LAYER || c.source.starts_with("layer/") || c.source == "board-health"

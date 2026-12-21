@@ -1,5 +1,6 @@
 """Process-level stdio contracts. Reuse only isolated synthetic fixtures."""
 import json
+import re
 import subprocess
 import sys
 import unittest
@@ -13,6 +14,21 @@ def rpc(method, params, request_id=1):
 
 def call(name, **args):
     return rpc("tools/call", dict(name=name, arguments=dict(version=1, **args)))
+
+
+def screen_rows(raw):
+    # Replay cursor-addressed updates from the monochrome wizard.
+    rows = [[" "] * 160 for _ in range(400)]
+    y = x = 0
+    for token in re.findall(rb"\x1b\[[0-9;?]*[a-zA-Z]|[^\x1b]+", raw):
+        if token.startswith(b"\x1b"):
+            if token.endswith(b"H"):
+                y, x = (int(n) - 1 for n in token[2:-1].split(b";"))
+        else:
+            text = token.decode()
+            rows[y][x:x + len(text)] = text
+            x += len(text)
+    return ["".join(row).rstrip() for row in rows]
 
 
 class Stdio(unittest.TestCase):
@@ -138,9 +154,10 @@ class Stdio(unittest.TestCase):
         self.sql(self.board, "UPDATE swimlanes SET name='To Do' WHERE id='first'",
                  "UPDATE tasks SET swimlane_id='first'",
                  """UPDATE health_observations SET facts='{"dependencies":[{"board":"Sample Web","card":2}]}'""")
-        valid = dict(integrated=True, tests_passed=True, head="canary", reviewed="canary")
+        valid = dict(integrated=True, tests_passed=True, head="a" * 40, reviewed="a" * 40)
         for patch, age in [({"tests_passed": False}, 0), ({"tests_passed": None}, 0),
-                           ({"reviewed": "old"}, 0), ({"head": None}, 0),
+                           ({"head": "abc", "reviewed": "abc"}, 0),
+                           ({"blockers": ["dirty_worktree"]}, 0), ({"reviewed": "old"}, 0), ({"head": None}, 0),
                            ({"head": "  ", "reviewed": "  "}, 0), ({}, 7200), ({}, 0)]:
             facts = json.dumps({**valid, **patch})
             self.sql(other, f"UPDATE health_observations SET facts='{facts}',observed=strftime('%s','now')-{age}")
@@ -247,10 +264,67 @@ class Stdio(unittest.TestCase):
                     validator = contract.Draft202012Validator(schema)
                     self.assertFalse(validator.is_valid({"version": 1, "approved": True}))
 
-    def test_skill_and_workflow(self):
+    def workflow_board(self):
         self.sql(self.board, """INSERT INTO swimlanes VALUES
             ('p','Planning',NULL,0,0,NULL,0,0,5),('t','Testing',NULL,0,0,NULL,0,0,6),
             ('r','PR Review',NULL,0,0,NULL,0,0,7),('m','Merge',NULL,0,0,NULL,0,0,8)""")
+
+    def test_readme_previews(self):
+        self.workflow_board()
+        profile = (contract.ROOT / "docs/migration.md").read_text().split("```json\n", 1)[1].split("```")[0]
+        options = ("--config", self.config(json.loads(profile)))
+        board = "Sample API"
+        for base, layer in [(True, False), (False, True), (True, True)]:
+            selection = {}
+            if base:
+                selection["preset"] = "astra-delivery@1"
+            if layer:
+                selection["layer"] = "with-plannotator-approvals"
+            args = [item for k, v in selection.items() for item in ("--" + k, v)]
+            cli = self.response("configure", "--board", board, *options, *args, status=6)["preview"][0]
+            reply, = self.exchange([call("preview", board=board, **selection)], *options)
+            public = reply["result"]["structuredContent"]["preview"][0]
+            keys = f"4\r1\r1\r0\r{1 + base}\r{1 + layer}\r".encode()
+            raw = contract.Contract.terminal_preview(self, options, keys, b"PgDn", (400, 160))
+            lines = screen_rows(raw)
+            self.assertRegex(lines[-2], r"^1-(\d+) of \1 / PgUp PgDn$")
+            mapped, = [json.loads(line.split(" / ", 1)[1]) for line in lines if line.startswith("Mapped stages /")]
+            self.assertEqual(mapped, cli["stages"])
+            self.assertEqual(set(mapped), set(public["stages"]))
+            self.assertIn("To Do > Planning (wait) > Executing > Code Review > Testing > PR Review (wait) > Merge > Done", lines)
+            self.assertEqual(public["approvals"], {
+                "configuration": "signed_transaction", "Planning": "proposal_revision",
+                "PR Review": "pr_head_and_base",
+            })
+            blockers = [line.removeprefix("Blocked / ") for line in lines if line.startswith("Blocked / ")]
+            self.assertEqual(blockers.pop(0), "resolve conflicts and prerequisites first")
+            self.assertEqual(blockers, cli["blockers"])
+            self.assertEqual(blockers, public["blockers"])
+            changes = [i for i, line in enumerate(lines) if line.startswith("Change / ")]
+            gates = {}
+            for i, edit, summary in zip(changes, cli["changes"], public["changes"], strict=True):
+                _, target, _, field, source = lines[i].split(" / ")
+                stage = summary["stage"]
+                self.assertEqual(target, f'{stage} [{mapped[stage]}]')
+                self.assertEqual(mapped[stage], edit["target"])
+                self.assertEqual(field, edit["field"])
+                self.assertEqual(field, summary["field"])
+                self.assertEqual(source.split(" over ")[0], edit["source"])
+                self.assertEqual(edit["source"], summary["source"])
+                # The README fixture has no current overrides. Compare even the
+                # wrapped event bodies that the public MCP summary redacts.
+                value = json.dumps(edit["proposed"], ensure_ascii=False, separators=(",", ":"))
+                rendered = "+ " + value
+                for offset in range(0, len(rendered), 160):
+                    self.assertEqual(lines[i + 2 + offset // 160], rendered[offset:offset + 160].rstrip())
+                if field == "wait":
+                    gates[stage] = edit["proposed"]
+                    self.assertEqual(gates[stage], summary["proposed"])
+            gate = "plannotator" if layer else "native"
+            self.assertEqual(gates, {"Planning": gate, "Testing": "none", "PR Review": gate})
+
+    def test_skill_and_workflow(self):
+        self.workflow_board()
         dest = {"aliases": {"Code Review": ["Review"]}}
         cfg = {"version": 1, "boards": {"Sample API": dest}}
         options = ("--config", self.config(cfg))
@@ -275,6 +349,7 @@ class Stdio(unittest.TestCase):
         self.assertEqual(discovery["layer"], layer)
         self.assertFalse(discovery["workflow_apply"])
         self.assertEqual(discovery["approvals"]["PR Review"], "pr_head_and_base")
+        self.assertNotIn("Testing", discovery["approvals"])
         self.assertEqual(discovery["approvals"]["Planning"], "proposal_revision")
         if contract.VALIDATOR:
             tools = {t["name"]: t for t in schema["tools"]}
@@ -340,4 +415,5 @@ class Stdio(unittest.TestCase):
 
 
 if __name__ == "__main__":
-    unittest.main(argv=sys.argv[:1])
+    run = unittest.main(argv=sys.argv[:1], exit=False)
+    sys.exit(not run.result.wasSuccessful() or bool(run.result.skipped))

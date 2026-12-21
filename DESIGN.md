@@ -139,3 +139,31 @@ where the layer overrode a simultaneous base change, otherwise restore the
 prior field or delete a previously absent managed range. Intervening edits
 or changed identities stop restoration. Subject inverse patches to the same
 guards. Keep backup-based rollback separate from layer removal.
+
+## Migration and release boundaries
+
+The Rust reader targets the closed v0.73.1 schema of
+[Kangentic](https://github.com/Kangentic/kangentic). The MSRV is 1.99.
+The [migration guide](docs/migration.md) explains installation, Ruby
+compatibility, independent approval and recovery. Neither a Ruby backup
+nor an existing personal override selects Astra Delivery.
+
+The synthetic adapter recognizes the previous uniform stage templates
+only for the matching composition. It replaces each managed range with
+the event-specific revision and preserves surrounding whitespace. Mixed
+revisions, changed instructions and uncertain ownership require recovery.
+Without the optional layer the native owner gates remain. A
+read-only draft outside confirmed interactive Plan mode stays private
+until the adapter verifies the mode. A retry alone cannot grant approval.
+
+The merge decision advances to Done only after verified integration.
+A new observation of Done with current evidence is required to release
+dependents. No configured CI is distinct from failed or pending CI and
+cannot substitute for positive required checks.
+
+A health observation may carry a `blockers` array. The closed vocabulary
+includes `missing_prerequisite`, `skipped_comparison`, `dirty_worktree`,
+`missing_results`, `incomplete_reviewed_sha`, `base_drift`, `missing_tool`,
+`startup_failed`, `no_ci`, `failed_ci`, `pending_ci`, `stale_decision`
+and `scope_conflict`. A blocker survives an otherwise verified owner wait
+and prevents a Done observation from satisfying a dependency.

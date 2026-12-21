@@ -2,13 +2,15 @@
 import json
 import os
 from pathlib import Path
+import shlex
 import sqlite3
 import subprocess
 import sys
 import tempfile
 import unittest
 
-ROOT = Path(__file__).resolve().parents[1]
+SOURCE = Path(__file__).resolve().parents[1]
+ROOT = Path(os.environ.get("KEXTRA_PACKAGE", SOURCE))
 CLI = Path(sys.argv[1]).resolve()
 VALIDATOR = None
 if "--validate" in sys.argv:
@@ -31,7 +33,7 @@ class Contract(unittest.TestCase):
                         PATH=str(Path(ruby).parent) + os.pathsep + os.environ["PATH"])
         subprocess.run([ruby, "-r./test/boards", "-e",
                         "include SyntheticBoards; build_boards(ENV.fetch('HOME'))"],
-                       cwd=ROOT, env=self.env, check=True, stdin=subprocess.DEVNULL)
+                       cwd=SOURCE, env=self.env, check=True, stdin=subprocess.DEVNULL)
         self.sql(self.index, "ALTER TABLE projects ADD COLUMN ssh_host TEXT",
                  "UPDATE projects SET ssh_host='unused.invalid' WHERE id='p1'")
         self.ruby = ruby
@@ -81,6 +83,69 @@ class Contract(unittest.TestCase):
         self.assertEqual(self.response("inspect", "Sample Web", "--column", "Review")
                          ["inspect"]["columns"], boards[1]["columns"][:1])
 
+    def test_readme_quick_start(self):
+        readme = (ROOT / "README.md").read_text().split("## Try the Ruby menu")[0]
+        commands = [shlex.split(line)[1:] for line in readme.splitlines()
+                    if line.startswith("bin/kextra-rs ")]
+        self.assertEqual(len(commands), 4)
+        for args in commands[:3]:
+            self.assertTrue(self.invoke(CLI, *args))
+        self.sql(self.board, """INSERT INTO swimlanes VALUES
+            ('p','Planning',NULL,0,0,NULL,0,0,4),('t','Testing',NULL,0,0,NULL,0,0,5),
+            ('r','PR Review',NULL,0,0,NULL,0,0,6),('m','Merge',NULL,0,0,NULL,0,0,7)""")
+        guide = (ROOT / "docs/migration.md").read_text()
+        profile = json.loads(guide.split("```json")[1].split("```")[0])
+        args = commands[-1]
+        args[args.index("$cfg")] = self.config(profile)
+        raw = json.loads(self.invoke(CLI, *args, status=6))["preview"][0]
+        waits = {c["target"]: c["proposed"] for c in raw["changes"] if c["field"] == "wait"}
+        self.assertEqual(waits, {"p": "plannotator", "t": "none", "r": "plannotator"})
+        self.assertIn("Live enforcement unavailable in snapshot mode", raw["blockers"])
+
+    def test_ruby_upgrade_and_fallback(self):
+        ruby = [self.ruby, ROOT / "bin/kextra"]
+        select = ["--board", "Sample API"]
+        path = self.home / "Sample API/kangentic.local.json"
+        body = (ROOT / "prompts/board-health.md").read_text().split("\n", 1)[1].strip()
+        custom = {"id": "notes", "name": "Notes", "message": "Keep this"}
+        for old in (False, True):
+            if old:
+                original = {"prompts": [custom, {"id": "kextra-board-health", "message": "earlier"}]}
+                self.local(original)
+            args = ["prompts", *select]
+            proposal = self.preview(*args)["changes"][0]["proposed"]
+            subprocess.run([*ruby, *args, "--apply"], env=self.env, capture_output=True,
+                           check=True, timeout=10)
+            installed = json.loads(path.read_text())
+            managed = [x for x in installed["prompts"] if x["id"] == "kextra-board-health"]
+            self.assertEqual(managed, [proposal])
+            self.assertEqual(managed[0]["message"], body)
+            for clause in ("restart the full live board review", "immediately reassess",
+                           "Never extend approval", "without requesting approval"):
+                self.assertEqual(body.count(clause), 1)
+            if old:
+                self.assertIn(custom, installed["prompts"])
+            self.assertFalse(self.preview(*args)["changes"])
+            self.assertFalse(self.preview("configure", *select)["changes"])
+            self.assertIn("Already up to date", self.invoke(*ruby, *args, "--apply"))
+        backups = self.home / ".local/state/kangentic-extras/backups"
+        self.assertEqual(len(list(backups.glob("*/manifest.json"))), 2)
+        self.assertEqual(json.loads(next(backups.glob("*/0.json")).read_text()), original)
+        change = ["set", *select, "--column", "Review", "--set", "maxAgents=4"]
+        self.response(*change, "--apply", status=2)
+        proposed = self.preview(*change)["changes"][0]
+        subprocess.run([*ruby, *change, "--apply"], env=self.env, capture_output=True, check=True)
+        self.assertEqual(json.loads(path.read_text())["columns"][0][proposed["field"]],
+                         proposed["proposed"])
+        self.assertFalse(self.preview(*change)["changes"])
+        self.assertIn("Review", self.invoke(*ruby, "list"))
+        for tool in (ruby, [CLI]):
+            before = self.snapshot()
+            bad = subprocess.run([*tool, "set", *select, "--column", "Absent", "--set",
+                                  "maxAgents=3"], env=self.env, capture_output=True)
+            self.assertNotEqual(bad.returncode, 0)
+            self.assertEqual(before, self.snapshot())
+
     def test_diff(self):
         args = ("diff", "Sample API", "Sample Web")
         changes = self.response(*args)["diff"]
@@ -104,6 +169,13 @@ class Contract(unittest.TestCase):
         self.response("--data", "~/test ?#%", "list")
 
     def test_terminal_configure(self):
+        self.response("configure", status=2)
+        self.response("configure", status=2, flag="--json")
+        self.assertEqual(subprocess.run([CLI, "configure"], env=self.env,
+                                         stdin=subprocess.DEVNULL, capture_output=True).returncode, 5)
+        self.terminal_preview((), b"3\r2\r0\r", b"pending")
+
+    def terminal_preview(self, options, keys, marker, size=(24, 80)):
         import fcntl
         import pty
         import select
@@ -111,17 +183,13 @@ class Contract(unittest.TestCase):
         import termios
         import time
 
-        self.response("configure", status=2)
-        self.response("configure", status=2, flag="--json")
-        self.assertEqual(subprocess.run([CLI, "configure"], env=self.env,
-                                         stdin=subprocess.DEVNULL, capture_output=True).returncode, 5)
         before = self.snapshot()
         master, slave = pty.openpty()
         self.addCleanup(os.close, master)
         self.addCleanup(os.close, slave)
-        fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 24, 80, 0, 0))
+        fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", *size, 0, 0))
         original = termios.tcgetattr(slave)
-        child = subprocess.Popen([CLI, "configure"], env=dict(self.env, NO_COLOR="1"),
+        child = subprocess.Popen([CLI, "configure", *options], env=dict(self.env, NO_COLOR="1"),
                                  stdin=slave, stdout=slave, stderr=slave)
         try:
 
@@ -139,8 +207,8 @@ class Contract(unittest.TestCase):
             setup = until(b"F1")
             self.assertIn(b"\x1b[?1049h", setup)
             self.assertIn(b"\x1b[?25l", setup)
-            os.write(master, b"3\r2\r0\r")
-            until(b"pending")
+            os.write(master, keys)
+            preview = until(marker)
             os.write(master, b"\x04")
             restored = until(b"\x1b[?1049l")
             self.assertIn(b"\x1b[?25h", restored)
@@ -150,6 +218,7 @@ class Contract(unittest.TestCase):
             child.wait()
         self.assertEqual(termios.tcgetattr(slave), original)
         self.assertEqual(self.snapshot(), before)
+        return bytes(setup + preview + restored)
 
     def test_private_transaction(self):
         state = self.home / "state"
@@ -471,6 +540,19 @@ class Contract(unittest.TestCase):
         self.assertEqual(rows["t"]["next"], "r")
         self.assertEqual(rows["t"]["wait"], "none")
         self.assertEqual(rows["r"]["wait"], "plannotator")
+        self.assertEqual(rows["p"]["wait"], "plannotator")
+        spec = json.loads((ROOT / "core/presets/astra-delivery.json").read_text())
+        for stage, instruction in spec["instructions"].items():
+            row = rows[report["stages"][stage]]
+            self.assertIn(instruction, row["entryPrompt"])
+            for field in ("entryPrompt", "firstMessage", "turnEnd", "revision", "recovery", "handoff"):
+                self.assertEqual(row[field].count(f"prompts v2 / {stage} / {field}"), 1)
+                self.assertEqual(row[field].count("<!-- kextra:begin -->"), 1)
+            self.assertIn("Do not start work", row["firstMessage"])
+        self.assertIn("without turn text", rows["p"]["recovery"])
+        self.assertIn("clickable link", rows["p"]["turnEnd"])
+        self.assertIn("without owner wait", rows["t"]["turnEnd"])
+        self.assertIn("guided diff", rows["r"]["entryPrompt"])
         self.assertEqual(rows["r"]["changes"], "other0")
         self.local({"columns": list(local.values())})
         inv["capabilities"] = report["prerequisites"]
@@ -500,21 +582,25 @@ class Contract(unittest.TestCase):
         self.config(cfg)
         self.response(*args, status=5)
 
-    @unittest.skipUnless(VALIDATOR, "optional schema validator")
     def test_schemas(self):
-        definitions = json.loads((ROOT / "core/definition-v1.schema.json").read_text())
-        Draft202012Validator.check_schema(definitions)
-        for path in [*sorted((ROOT / "core/definitions").glob("*.json")), ROOT / "examples/review-notes.json"]:
-            Draft202012Validator(definitions).validate(json.loads(path.read_text()))
-        for schema_file, value in [
-            ("core/config-v1.schema.json", {"version": 1, "profiles": {"sample": {}}}),
-            ("core/presets/v1.schema.json", json.loads((ROOT / "core/presets/astra-delivery.json").read_text()))]:
-            schema = json.loads((ROOT / schema_file).read_text())
-            Draft202012Validator.check_schema(schema)
-            validator = Draft202012Validator(schema)
-            validator.validate(value)
-            self.assertFalse(validator.is_valid(dict(value, version=2)))
+        preset = json.loads((ROOT / "core/presets/astra-delivery.json").read_text())
+        self.assertEqual((preset["name"], preset["version"]), ("astra-delivery", 1))
+        self.assertEqual(preset["route"][4:6], ["Testing", "PR Review"])
+        if VALIDATOR:
+            definitions = json.loads((ROOT / "core/definition-v1.schema.json").read_text())
+            Draft202012Validator.check_schema(definitions)
+            for path in [*sorted((ROOT / "core/definitions").glob("*.json")), ROOT / "examples/review-notes.json"]:
+                Draft202012Validator(definitions).validate(json.loads(path.read_text()))
+            for schema_file, value in [
+                ("core/config-v1.schema.json", {"version": 1, "profiles": {"sample": {}}}),
+                ("core/presets/v1.schema.json", json.loads((ROOT / "core/presets/astra-delivery.json").read_text()))]:
+                schema = json.loads((ROOT / schema_file).read_text())
+                Draft202012Validator.check_schema(schema)
+                validator = Draft202012Validator(schema)
+                validator.validate(value)
+                self.assertFalse(validator.is_valid(dict(value, version=2)))
 
 
 if __name__ == "__main__":
-    unittest.main(argv=sys.argv[:1])
+    run = unittest.main(argv=sys.argv[:1], exit=False)
+    sys.exit(not run.result.wasSuccessful() or bool(run.result.skipped))

@@ -6,7 +6,34 @@ This independent companion uses Kangentic's existing Personal configuration. It 
 
 **[Read the board review prompt](prompts/board-health.md)** · **[Configure a board](#configure-a-board)** · **[Use the CLI](#use-the-cli)** · **[Recovery](#recovery)**
 
-## Try it in a minute
+## Start from the local package
+
+Extract the matching candidate into an empty directory. Keep the folders
+together. Quit Kangentic and run these previews from the extracted root.
+
+```sh
+bin/kextra-rs list
+bin/kextra-rs prompts --all
+bin/kextra-rs set --board "Sample API" --column Review --set maxAgents=4
+```
+
+Replace the example board and column with exact names from the list.
+Open `bin/kextra-rs configure` for the keyboard wizard. Workflow presets
+are off by default. For an eight-stage board with the [example private
+profile](docs/migration.md#optional-workflow) saved as `$cfg`, preview
+Astra Delivery with the optional With Plannotator approvals layer.
+
+```sh
+bin/kextra-rs --agent configure --board "Sample API" --config "$cfg" --preset astra-delivery@1 --layer with-plannotator-approvals
+```
+
+Expect exit 6 and inspect the blockers. Planning and PR Review require
+separate decisions. Testing advances automatically on verified success.
+Use [migration and recovery](docs/migration.md) for installation, native
+fallback, reproducible builds and verification. Rust replaces Ruby's
+`--apply` with [independent approval](#independent-approval).
+
+## Try the Ruby menu in a minute
 
 You need Ruby 3.1 or newer, the SQLite CLI with JSON output (3.33+), and at least one project opened in Kangentic. The tool uses Ruby's standard library. No bundle install is needed.
 
@@ -58,7 +85,7 @@ The tool manages the prompt with ID `kextra-board-health`. Refreshing replaces i
 
 ## Use the CLI
 
-Commands preview by default. Add `--apply` to the same command after reviewing the output. Repeat `--board` to select multiple projects.
+Ruby commands preview by default. Only where direct Ruby writes are authorized, add `--apply` to the same command after reviewing the output. Repeat `--board` to select multiple projects.
 
 ```sh
 # Preview a limit of two agents in every Review column

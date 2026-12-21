@@ -127,6 +127,52 @@ pub(crate) fn section(text: &str) -> Result<(Option<Value>, bool)> {
     Ok((managed, !other.trim().is_empty()))
 }
 
+// Exact pre-event templates. Never infer ownership from markers alone.
+pub(crate) fn legacy_prompt(stage: &str, base: bool, layer: bool) -> Value {
+    let (native, private) = match stage {
+        "Planning" => (
+            "Start interactive native /plan in read-only mode. Verify actual mode. Obtain explicit owner approval of this proposal before handoff.",
+            "Verify interactive native /plan and read-only mode. Preserve completed plans. Automatically open each original or revised proposal privately in local Plannotator. Remove stale links. Require reachable clickable card link, show it on launch failure and offer retry. Only explicit current board/task/session/revision approval advances once. Return private feedback to this same agent. No second native confirmation.",
+        ),
+        "Executing" => (
+            "Implement only the approved revision. Self-review, run tests and commit locally. Fix requested changes and repeat independent review.",
+            "Accept the exact approved plan only. Private revision requests invalidate delivery evidence. Repeat independent review and Testing.",
+        ),
+        "Code Review" => (
+            "Start a fresh isolated independent full-branch review. Return findings privately for fixes and re-review. Pass only the reviewed revision.",
+            "Require a fresh isolated independent review after fixes.",
+        ),
+        "Testing" => (
+            "Run format, Clippy, locked tests, Ruby parity, security and privacy on the reviewed head and base. Record evidence and risks. On success automatically enter PR Review without publication or owner wait.",
+            "Pass only tested revisions automatically to PR Review without owner wait.",
+        ),
+        "PR Review" => (
+            "Verify the tested branch and privacy checks. Create or reuse one PR. Require explicit owner approval of its exact tested head and base. Return changes privately to Executing and repeat review and tests.",
+            "Automatically open a private Plannotator guided diff with reading order, file explanations, risks, tests, rollback and PR link. Require explicit current board/task/repository/PR/head/base/review revision approval. Reuse the PR after changes. Return private feedback to Executing.",
+        ),
+        "Merge" => (
+            "Serialize. Revalidate live destination, decision, head, base and required checks. Guard the head, follow integration and verify the exact merged revision on main and dependency readiness before Done.",
+            "Recheck the live guided approval and exact tested PR before guarded merge. Verify integration before Done.",
+        ),
+        _ => unreachable!("work stages only"),
+    };
+    let body = [base.then_some(native), layer.then_some(private)]
+        .into_iter()
+        .flatten()
+        .collect::<Vec<_>>()
+        .join("\n");
+    json!(format!("{BEGIN}\n{body}\n{END}"))
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Installed {
+    Empty,
+    Native,
+    Layer,
+    LegacyNative,
+    LegacyLayer,
+}
+
 pub const PROMPT_REVISION: u32 = 2;
 
 fn prompt(preset: &Preset, stage: &str, field: &str, layer: bool) -> Value {
@@ -447,9 +493,16 @@ pub fn compose(
             let native = prompt(&spec, stage, field, false);
             let layered = prompt(&spec, stage, field, true);
             let version = match managed.as_ref() {
-                None => 0,
-                Some(v) if v == &native && base.is_some() => 1,
-                Some(v) if v == &layered && layer => 2,
+                None => Installed::Empty,
+                Some(v) if v == &native && base.is_some() => Installed::Native,
+                Some(v) if v == &layered && layer => Installed::Layer,
+                Some(v) if v == &legacy_prompt(stage, base.is_some(), layer) => {
+                    if layer {
+                        Installed::LegacyLayer
+                    } else {
+                        Installed::LegacyNative
+                    }
+                }
                 Some(_) => {
                     plan.report.blockers.insert(format!("verify managed revision or remove layer with verified receipt {stage} {field}"));
                     continue;
@@ -476,7 +529,7 @@ pub fn compose(
     }
     // Removal cannot claim a wait that already matched before installation.
     // A layer gate without its prompts would survive removal of the layer.
-    if live && managed_versions.contains(&0) {
+    if live && managed_versions.contains(&Installed::Empty) {
         let inventory = inv.ok_or(Error::Blocked)?;
         if [1, 5].iter().any(|&idx| {
             inventory
@@ -489,7 +542,9 @@ pub fn compose(
         }
     } else if live {
         let inventory = inv.ok_or(Error::Blocked)?;
-        let gate = if managed_versions.contains(&2) {
+        let gate = if managed_versions.contains(&Installed::Layer)
+            || managed_versions.contains(&Installed::LegacyLayer)
+        {
             "plannotator"
         } else {
             "native"

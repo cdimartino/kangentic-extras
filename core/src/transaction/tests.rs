@@ -542,6 +542,7 @@ fn delivery_scopes_effective_state_and_removal() {
         f.effective.borrow_mut().clear();
         let remove = f.apply(Action::RemoveLayer(report.run));
         let native = read();
+        assert_eq!(row(&native, "1")["wait"], "native");
         assert_eq!(row(&native, "5")["wait"], "native");
         assert_eq!(row(&native, "4")["wait"], "none");
         assert!(
@@ -668,9 +669,9 @@ fn event_prompts_are_versioned_reversible_and_scoped() {
         assert_eq!(fs::read(f.file("a")).unwrap(), original);
         let applied = f.apply(action.clone());
         assert!(!f.file("b").exists());
-        assert!(f.sign(action).plan.unchanged());
+        assert!(f.sign(action.clone()).plan.unchanged());
         let data: Value = config::read(&f.file("a")).unwrap();
-        for stage in 1..=6 {
+        for (stage, name) in STAGES.iter().enumerate().take(7).skip(1) {
             let id = stage.to_string();
             let row = data["columns"]
                 .as_array()
@@ -694,7 +695,9 @@ fn event_prompts_are_versioned_reversible_and_scoped() {
             ]
             .map(|field| {
                 let value = text(field);
-                assert!(value.contains("prompts v2"));
+                assert_eq!(value.matches("prompts v2").count(), 1);
+                assert_eq!(value.matches("<!-- kextra:begin -->").count(), 1);
+                assert!(value.contains(&format!(" / {name} / {field}\n")));
                 assert_eq!(value.contains(LAYER), layer);
                 value.lines().nth(2).unwrap()
             })
@@ -723,6 +726,68 @@ fn event_prompts_are_versioned_reversible_and_scoped() {
         }
         f.apply(Action::Rollback(applied.run));
         assert_eq!(fs::read(f.file("a")).unwrap(), original);
+        let mut previous = data.clone();
+        for row in previous["columns"].as_array_mut().unwrap() {
+            let stage = row["id"].as_str().unwrap().parse::<usize>().unwrap();
+            if (1..=6).contains(&stage) {
+                for field in crate::workflow::SURFACES {
+                    row[field] = crate::workflow::legacy_prompt(STAGES[stage], base, layer);
+                    if stage == 1 && field == "recovery" {
+                        row[field] = json!(format!("  {}", row[field].as_str().unwrap()));
+                    }
+                }
+            }
+        }
+        let old = encode(&previous).unwrap();
+        fs::write(f.file("a"), &old).unwrap();
+        let upgrade = f.apply(action.clone());
+        assert!(f.sign(action.clone()).plan.unchanged());
+        let installed: Value = config::read(&f.file("a")).unwrap();
+        for row in installed["columns"].as_array().unwrap() {
+            let id = row["id"].as_str().unwrap();
+            let expected = data["columns"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|v| v["id"] == id)
+                .unwrap();
+            for field in crate::workflow::SURFACES {
+                assert_eq!(row[field], expected[field]);
+            }
+            match id {
+                "1" | "5" => assert_eq!(row["wait"], if layer { "plannotator" } else { "native" }),
+                "4" => assert_eq!(row["wait"], "none"),
+                _ => (),
+            }
+        }
+        if layer {
+            let remove = Action::RemoveLayer(upgrade.run.clone());
+            let current = fs::read(f.file("a")).unwrap();
+            assert!(f.engine().plan(remove.clone(), 20).is_err());
+            assert_eq!(fs::read(f.file("a")).unwrap(), current);
+        }
+        f.apply(Action::Rollback(upgrade.run));
+        assert_eq!(fs::read(f.file("a")).unwrap(), old);
+        previous["columns"][0]["turnEnd"] = data["columns"][0]["turnEnd"].clone();
+        fs::write(f.file("a"), encode(&previous).unwrap()).unwrap();
+        assert!(f.engine().plan(action.clone(), 20).is_err());
+        if layer {
+            fs::write(f.file("a"), old).unwrap();
+            let upgrade = f.apply(action);
+            let remove = Action::RemoveLayer(upgrade.run.clone());
+            let mut edited = installed.clone();
+            edited["columns"][0]["turnEnd"] = json!("user edit");
+            let bytes = encode(&edited).unwrap();
+            fs::write(f.file("a"), &bytes).unwrap();
+            assert!(f.engine().plan(remove, 20).is_err());
+            assert!(
+                f.engine()
+                    .plan(Action::Rollback(upgrade.run.clone()), 20)
+                    .is_err()
+            );
+            assert_eq!(fs::read(f.file("a")).unwrap(), bytes);
+        }
+        assert_eq!(data["keep"], Value::Null);
     }
 }
 
@@ -1019,4 +1084,82 @@ fn mcp_rejects_changed_authority_target_and_state() {
     fs::write(f.file("a"), br#"{"keep":"canary"}"#).unwrap();
     assert_eq!(f.submit("apply", &r)["error"], "stale");
     assert_eq!(fs::read(f.file("a")).unwrap(), br#"{"keep":"canary"}"#);
+}
+
+#[test]
+fn signed_prompt_sync_round_trips_ruby_files_and_backups() {
+    for upgrade in [false, true] {
+        let f = Fixture::new(false);
+        let ruby = |args: &[&str]| {
+            let out = std::process::Command::new("../bin/kextra")
+                .args(args)
+                .env("HOME", &f.data)
+                .env("KANGENTIC_DATA", &f.data)
+                .output()
+                .unwrap();
+            assert!(out.status.success(), "Ruby fixture failed");
+            String::from_utf8(out.stdout).unwrap()
+        };
+        let custom = json!({"id":"notes","name":"Notes","message":"user text"});
+        if upgrade {
+            fs::write(
+                f.file("a"),
+                encode(&json!({"prompts":[custom,{"id":"kextra-board-health","message":"old"}]}))
+                    .unwrap(),
+            )
+            .unwrap();
+            ruby(&[
+                "set",
+                "--board",
+                "a",
+                "--column",
+                "Planning",
+                "--set",
+                "maxAgents=2",
+                "--apply",
+            ]);
+        }
+        let backups = f.data.join(".local/state/kangentic-extras/backups");
+        let backup = upgrade.then(|| {
+            fs::read_dir(&backups)
+                .unwrap()
+                .next()
+                .unwrap()
+                .unwrap()
+                .path()
+                .join("0.json")
+        });
+        let saved = backup.as_ref().map(|p| fs::read(p).unwrap());
+        let before = fs::read(f.file("a")).ok();
+        let op = Action::Apply(Edit {
+            scope: Scope::Boards(vec!["a".into()]),
+            operation: Operation::Prompts,
+            config: None,
+            map: None,
+        });
+        let run = f.apply(op.clone());
+        let data: Value = config::read(&f.file("a")).unwrap();
+        let entries = data["prompts"].as_array().unwrap();
+        let managed: Vec<_> = entries
+            .iter()
+            .filter(|v| v["id"] == "kextra-board-health")
+            .collect();
+        assert_eq!(managed.len(), 1);
+        assert_eq!(
+            managed[0]["message"],
+            include_str!("../../../prompts/board-health.md")
+                .split_once('\n')
+                .unwrap()
+                .1
+                .trim()
+        );
+        if upgrade {
+            assert!(entries.contains(&custom));
+        }
+        assert!(f.sign(op).plan.unchanged());
+        assert!(ruby(&["prompts", "--board", "a"]).contains("Already up to date"));
+        f.apply(Action::Rollback(run.run));
+        assert_eq!(fs::read(f.file("a")).ok(), before);
+        assert_eq!(backup.map(|p| fs::read(p).unwrap()), saved);
+    }
 }

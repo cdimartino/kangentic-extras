@@ -289,7 +289,7 @@ fn delivery_modes_match_cli_and_block_snapshot_writes() {
             "retry",
             "handoff",
             "Live enforcement unavailable",
-            "PR Review (wait)",
+            "Planning (wait) > Executing > Code Review > Testing > PR Review (wait)",
         ] {
             assert!(text.contains(part), "{part}");
         }
