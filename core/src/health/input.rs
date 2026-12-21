@@ -8,6 +8,7 @@ pub struct Facts {
     pub review: Option<Review>,
     pub head: Option<String>,
     pub reviewed: Option<String>,
+    pub blockers: BTreeSet<DeliveryBlocker>,
     pub tests_passed: Option<bool>,
     pub owner_wait: bool,
     pub hold: bool,
@@ -24,6 +25,25 @@ pub struct Facts {
     pub dependencies: BTreeSet<Target>,
     pub alternative_skipped: bool,
 }
+/// Authenticated observations from the source, never inferred from a wait.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
+#[serde(rename_all = "snake_case")]
+pub enum DeliveryBlocker {
+    MissingPrerequisite,
+    SkippedComparison,
+    DirtyWorktree,
+    MissingResults,
+    IncompleteReviewedSha,
+    BaseDrift,
+    MissingTool,
+    StartupFailed,
+    NoCi,
+    FailedCi,
+    PendingCi,
+    StaleDecision,
+    ScopeConflict,
+}
+
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
 #[serde(rename_all = "snake_case")]
 pub enum Review {

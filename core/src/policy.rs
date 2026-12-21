@@ -307,6 +307,14 @@ pub struct Revision<'a> {
     pub attempt: &'a str,
     pub proposal: Proposal<'a>,
 }
+pub(crate) fn full_sha(sha: &str) -> bool {
+    matches!(sha.len(), 40 | 64)
+        && sha
+            .bytes()
+            .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+        && sha.bytes().any(|b| b != b'0')
+}
+
 impl Revision<'_> {
     fn valid(self) -> bool {
         valid(&[
@@ -325,14 +333,9 @@ impl Revision<'_> {
             && self.proposal.task == self.task
             && destination(self.account, self.repository, self.branch)
             && self.head != self.base
-            && [self.head, self.base].iter().all(|sha| {
-                sha.len() == self.head.len()
-                    && matches!(sha.len(), 40 | 64)
-                    && sha
-                        .bytes()
-                        .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
-                    && sha.bytes().any(|b| b != b'0')
-            })
+            && self.head.len() == self.base.len()
+            && full_sha(self.head)
+            && full_sha(self.base)
     }
 }
 #[derive(Clone, Copy)]
@@ -481,6 +484,8 @@ pub struct Guide<'a> {
 }
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Checks {
+    /// Verified absence of remote CI. Still requires local results and holds for policy.
+    NoCi,
     Missing,
     Pending,
     Failed,
@@ -537,7 +542,7 @@ pub fn delivery<'a>(live: Live, d: Delivery<'a>) -> Action<'a> {
         Stage::CodeReview if !d.blocked && e.review_result(true) => return Advance(Stage::Testing),
         Stage::CodeReview if e.review_result(false) => return FixPrivately,
         Stage::Testing if !d.blocked && e.tested() => return Advance(Stage::PrReview),
-        Stage::PrReview | Stage::Merge if e.tested() && d.destination_verified => (),
+        Stage::PrReview | Stage::Merge | Stage::Done if e.tested() && d.destination_verified => (),
         _ => return Hold,
     }
     let review = live.stage == Stage::PrReview;
@@ -628,15 +633,19 @@ pub fn delivery<'a>(live: Live, d: Delivery<'a>) -> Action<'a> {
         return Hold;
     }
     match d.integration {
-        None => MergeGuarded(pr),
+        None if live.stage == Stage::Merge => MergeGuarded(pr),
         Some(i)
             if i.request == pr
                 && i.guarded_head == e.current.head
-                && valid(&[i.merged])
+                && i.merged.len() == e.current.head.len()
+                && full_sha(i.merged)
                 && i.merged != pr.revision.base
                 && i.merged == i.verified_on_main
                 && i.dependencies_ready =>
         {
+            if live.stage == Stage::Merge {
+                return Advance(Stage::Done);
+            }
             Release(IntegrationRecord {
                 request: pr,
                 merged: i.merged,

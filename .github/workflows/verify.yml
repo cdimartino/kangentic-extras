@@ -1,0 +1,29 @@
+name: Verify local candidate
+on: [pull_request, push]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - name: Prepare tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y sqlite3 ruby ruby-minitest python3-venv
+          python3.12 -m venv "$RUNNER_TEMP/checks"
+          "$RUNNER_TEMP/checks/bin/pip" install jsonschema==4.26.0
+          echo "$RUNNER_TEMP/checks/bin" >> "$GITHUB_PATH"
+          rustup toolchain install 1.99.0 --profile minimal --component clippy,rustfmt
+          echo RUSTUP_TOOLCHAIN=1.99.0 >> "$GITHUB_ENV"
+      - name: Verify migration and packages
+        run: |
+          cargo fmt --all -- --check
+          cargo clippy --workspace --all-targets --locked -- -D warnings
+          cargo test --workspace --locked
+          ruby test/kextra_test.rb
+          python3 test/release.py
+          git diff --exit-code

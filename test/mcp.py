@@ -138,9 +138,10 @@ class Stdio(unittest.TestCase):
         self.sql(self.board, "UPDATE swimlanes SET name='To Do' WHERE id='first'",
                  "UPDATE tasks SET swimlane_id='first'",
                  """UPDATE health_observations SET facts='{"dependencies":[{"board":"Sample Web","card":2}]}'""")
-        valid = dict(integrated=True, tests_passed=True, head="canary", reviewed="canary")
+        valid = dict(integrated=True, tests_passed=True, head="a" * 40, reviewed="a" * 40)
         for patch, age in [({"tests_passed": False}, 0), ({"tests_passed": None}, 0),
-                           ({"reviewed": "old"}, 0), ({"head": None}, 0),
+                           ({"head": "abc", "reviewed": "abc"}, 0),
+                           ({"blockers": ["dirty_worktree"]}, 0), ({"reviewed": "old"}, 0), ({"head": None}, 0),
                            ({"head": "  ", "reviewed": "  "}, 0), ({}, 7200), ({}, 0)]:
             facts = json.dumps({**valid, **patch})
             self.sql(other, f"UPDATE health_observations SET facts='{facts}',observed=strftime('%s','now')-{age}")
@@ -275,6 +276,7 @@ class Stdio(unittest.TestCase):
         self.assertEqual(discovery["layer"], layer)
         self.assertFalse(discovery["workflow_apply"])
         self.assertEqual(discovery["approvals"]["PR Review"], "pr_head_and_base")
+        self.assertNotIn("Testing", discovery["approvals"])
         self.assertEqual(discovery["approvals"]["Planning"], "proposal_revision")
         if contract.VALIDATOR:
             tools = {t["name"]: t for t in schema["tools"]}
@@ -340,4 +342,5 @@ class Stdio(unittest.TestCase):
 
 
 if __name__ == "__main__":
-    unittest.main(argv=sys.argv[:1])
+    run = unittest.main(argv=sys.argv[:1], exit=False)
+    sys.exit(not run.result.wasSuccessful() or bool(run.result.skipped))

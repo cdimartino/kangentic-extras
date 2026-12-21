@@ -1,4 +1,5 @@
 use super::*;
+use crate::policy::full_sha;
 use Priority::*;
 
 const REVIEW: &str =
@@ -79,6 +80,35 @@ impl Report {
         let add = |r: &mut Self, p, reason, impact, fix| {
             r.issue(vec![k.into()], p, reason, "fresh", impact, fix)
         };
+        for blocker in &f.blockers {
+            use DeliveryBlocker::*;
+            let reason = match blocker {
+                MissingPrerequisite => "missing prerequisite",
+                SkippedComparison => "skipped differential test",
+                DirtyWorktree => "dirty worktree",
+                MissingResults => "missing recorded results",
+                IncompleteReviewedSha => "incomplete reviewed SHA",
+                BaseDrift => "base drift",
+                MissingTool => "missing review tooling",
+                StartupFailed => "review startup failed",
+                NoCi => "no CI configured",
+                FailedCi => "CI failed",
+                PendingCi => "CI pending",
+                StaleDecision => "stale approval",
+                ScopeConflict => "scope conflict",
+            };
+            add(
+                self,
+                P1,
+                reason,
+                "Advancement blocked",
+                match blocker {
+                    MissingTool | StartupFailed | StaleDecision => REVIEW,
+                    ScopeConflict => CHECK,
+                    _ => VERIFY,
+                },
+            );
+        }
         if f.harm {
             add(
                 self,
@@ -135,6 +165,17 @@ impl Report {
                             "Prior review no longer applies",
                             VERIFY,
                         )
+                    } else if !full_sha(h)
+                        && !f.blockers.contains(&DeliveryBlocker::IncompleteReviewedSha)
+                    {
+                        add(
+                            self,
+                            P1,
+                            "incomplete reviewed SHA",
+                            "Review cannot be validated",
+                            VERIFY,
+                        );
+                        self.partial = true;
                     }
                 }
                 _ => {
@@ -222,7 +263,11 @@ impl Report {
                 CHECK,
             )
         }
-        if n.stage == "Testing" && f.owner_wait && f.tests_passed == Some(true) {
+        if n.stage == "Testing"
+            && self.findings.len() == start
+            && f.owner_wait
+            && f.tests_passed == Some(true)
+        {
             add(
                 self,
                 P2,
@@ -250,9 +295,10 @@ impl Node {
         let f = &self.facts;
         self.stage == "Done"
             && self.freshness == "fresh"
+            && f.blockers.is_empty()
             && f.integrated == Some(true)
             && f.tests_passed == Some(true)
-            && f.head.as_ref().is_some_and(|h| !h.trim().is_empty())
+            && f.head.as_deref().is_some_and(full_sha)
             && f.head == f.reviewed
     }
 }

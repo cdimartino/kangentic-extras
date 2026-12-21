@@ -1,6 +1,8 @@
 use super::*;
 use serde_json::{Value, json};
 
+const HEAD: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+
 fn observation(v: Value) -> Observation {
     Observation {
         source: "fixture".into(),
@@ -53,7 +55,7 @@ fn access_requires_current_evidence() {
             card(
                 3,
                 "PR Review",
-                json!({"pr":true,"guide":true,"review":"verified","tests_passed":true,"head":"abc","reviewed":"abc"}),
+                json!({"pr":true,"guide":true,"review":"verified","tests_passed":true,"head":HEAD,"reviewed":HEAD}),
             ),
         ],
         5001,
@@ -89,7 +91,7 @@ fn stages_and_holds() {
             card(
                 4,
                 "Testing",
-                json!({"tests_passed":true,"head":"a","reviewed":"a","owner_wait":true}),
+                json!({"tests_passed":true,"head":HEAD,"reviewed":HEAD,"owner_wait":true}),
             ),
             card(5, "PR Review", json!({"pr":false,"guide":false})),
             card(6, "Done", json!({})),
@@ -98,7 +100,7 @@ fn stages_and_holds() {
             card(
                 9,
                 "Testing",
-                json!({"tests_passed":true,"head":"a","reviewed":"a"}),
+                json!({"tests_passed":true,"head":HEAD,"reviewed":HEAD}),
             ),
         ],
         5000,
@@ -245,13 +247,13 @@ fn holds_preserve_review_diagnostics() {
         ),
         (
             "PR Review",
-            json!({"tests_passed":true,"head":"a","reviewed":"a","pr":false,"guide":false,"review":"attachment_failed"}),
+            json!({"tests_passed":true,"head":HEAD,"reviewed":HEAD,"pr":false,"guide":false,"review":"attachment_failed"}),
             vec!["attachment failed", "missing PR", "missing guided review"],
             false,
         ),
         (
             "PR Review",
-            json!({"tests_passed":true,"head":"a","reviewed":"a"}),
+            json!({"tests_passed":true,"head":HEAD,"reviewed":HEAD}),
             vec![
                 "PR unknown",
                 "guided review unknown",
@@ -324,13 +326,15 @@ fn assignments_survive_concurrent_diagnostics() {
 
 #[test]
 fn only_verified_done_clears_cross_board_chain() {
-    let valid = json!({"integrated":true,"tests_passed":true,"head":"a","reviewed":"a"});
+    let valid = json!({"integrated":true,"tests_passed":true,"head":HEAD,"reviewed":HEAD});
     for (patch, stale, cleared) in [
         (json!({"tests_passed":false}), false, false),
         (json!({"tests_passed":null}), false, false),
         (json!({"head":null,"reviewed":null}), false, false),
         (json!({"head":"","reviewed":""}), false, false),
         (json!({"head":"  ","reviewed":"  "}), false, false),
+        (json!({"head":"abc","reviewed":"abc"}), false, false),
+        (json!({"blockers":["missing_results"]}), false, false),
         (json!({"reviewed":"b"}), false, false),
         (json!({"integrated":false}), false, false),
         (json!({}), true, false),
@@ -394,4 +398,87 @@ fn conflicting_facts_change_once() {
         assert_eq!(monitor.poll(&r), expected);
         assert!(!serde_json::to_string(&r).unwrap().contains("harm"));
     }
+}
+
+#[test]
+fn blockers_are_never_an_ordinary_owner_wait() {
+    for blocker in [
+        "missing_prerequisite",
+        "skipped_comparison",
+        "dirty_worktree",
+        "missing_results",
+        "incomplete_reviewed_sha",
+        "base_drift",
+        "missing_tool",
+        "startup_failed",
+        "no_ci",
+        "failed_ci",
+        "pending_ci",
+        "stale_decision",
+        "scope_conflict",
+    ] {
+        let r = report(
+            vec![card(
+                1,
+                "Planning",
+                json!({"review":"verified","blockers":[blocker]}),
+            )],
+            5000,
+        );
+        assert_eq!(r.coverage["B1"].states["attention"], 1);
+        assert_eq!(r.findings.len(), 1);
+        assert_eq!(r.findings[0].priority, Priority::P1);
+    }
+}
+
+#[test]
+fn partial_approval_then_reassessment_and_a_new_request() {
+    let initial = report(
+        vec![
+            card(1, "Executing", json!({"harm":true})),
+            card(2, "Executing", json!({"stalled":true})),
+        ],
+        5000,
+    );
+    let approved = &initial.findings[0].action.id;
+    let selection = initial
+        .select(BTreeSet::from([approved.clone()]), 5010)
+        .unwrap();
+    selection.check(&initial, approved).unwrap();
+    assert!(
+        selection
+            .check(&initial, &initial.findings[1].action.id)
+            .is_err()
+    );
+    let reassess = |new_harm, stalled, time| {
+        report(
+            vec![
+                card(1, "Executing", json!({})),
+                card(2, "Executing", json!({"stalled":stalled})),
+                card(3, "Executing", json!({"harm":new_harm})),
+            ],
+            time,
+        )
+    };
+    let after = reassess(false, true, 5001);
+    assert_eq!(after.findings.len(), 1);
+    assert!(has(&after, "stalled handoff"));
+    assert!(selection.check(&after, approved).is_err());
+    let fresh = reassess(true, true, 5002);
+    assert_eq!(fresh.findings[0].cards, ["B1#3"]);
+    assert_eq!(fresh.findings[0].priority, Priority::P0);
+    for finding in &fresh.findings {
+        assert!(selection.check(&fresh, &finding.action.id).is_err());
+    }
+    assert!(
+        fresh
+            .select(
+                fresh.findings.iter().map(|f| f.action.id.clone()).collect(),
+                5020
+            )
+            .is_ok()
+    );
+    let clear = reassess(false, false, 5003);
+    assert!(clear.findings.is_empty());
+    assert!(clear.select(BTreeSet::new(), 5020).is_err());
 }

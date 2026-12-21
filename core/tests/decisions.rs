@@ -722,6 +722,7 @@ fn exact_merge_only() {
     }
     for checks in [
         None,
+        Some((REV, Checks::NoCi)),
         Some((REV, Checks::Failed)),
         Some((REV, Checks::Missing)),
         Some((REV, Checks::Pending)),
@@ -744,8 +745,8 @@ fn exact_merge_only() {
     let i = Integration {
         request: PR,
         guarded_head: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-        merged: "merge",
-        verified_on_main: "merge",
+        merged: "dddddddddddddddddddddddddddddddddddddddd",
+        verified_on_main: "dddddddddddddddddddddddddddddddddddddddd",
         dependencies_ready: true,
     };
     for integration in [
@@ -773,9 +774,20 @@ fn exact_merge_only() {
             Hold
         );
     }
-    assert!(matches!(
+    assert_eq!(
         delivery(
             l,
+            Delivery {
+                integration: Some(i),
+                ..d
+            }
+        ),
+        Advance(Stage::Done)
+    );
+    assert_eq!(delivery(live(Stage::Done), d), Hold);
+    assert!(matches!(
+        delivery(
+            live(Stage::Done),
             Delivery {
                 integration: Some(i),
                 ..d
@@ -944,4 +956,218 @@ fn required_results_and_review_findings_are_bound_to_this_revision() {
     let mut bad = d;
     bad.evidence.review.as_mut().unwrap().unresolved = true;
     assert_eq!(delivery(live(Stage::CodeReview), bad), Hold);
+}
+
+#[test]
+fn one_private_link_per_revision_then_one_pr_through_rework() {
+    use PlanAction::*;
+    let event = live(Stage::Planning);
+    let mut card = None;
+    let mut previous = None;
+    for (revision, text, url) in [
+        ("first", PLAN, "http://localhost:4321/one"),
+        (
+            "second",
+            "# Revision two\nREADY",
+            "http://localhost:4321/two",
+        ),
+        (
+            "approved",
+            "# Final proposal\nREADY",
+            "http://localhost:4321/three",
+        ),
+    ] {
+        let q = Proposal {
+            revision,
+            ..REV.proposal
+        };
+        let mut p = Planning {
+            proposal: q,
+            readonly: true,
+            actual_plan_mode: false,
+            suspended: false,
+            retry: false,
+            latest: Some(Draft { scope: q, text }),
+            turn_text: Some(text),
+            markdown_end: Some("READY"),
+            connection: Connection::Verified { board: q.board },
+            uncertain_write: false,
+            tooling: false,
+            link: card.take(),
+            receipt: None,
+        };
+        assert_eq!(planning(event, p), RetryInteractivePlanKeepingDraft);
+        p.actual_plan_mode = true;
+        assert_eq!(planning(event, p), RetryLocalTool);
+        p.tooling = true;
+        assert_eq!(planning(event, p), OpenPrivate(q));
+        let mut link = Link {
+            proposal: q,
+            url,
+            reachable: true,
+            clickable_on_card: false,
+            browser_opened: false,
+        };
+        p.link = Some(link);
+        assert_eq!(planning(event, p), RetryCardLink);
+        link.clickable_on_card = true;
+        card = Some(link);
+        p.link = card;
+        let retry = Planning {
+            turn_text: None,
+            retry: true,
+            ..p
+        };
+        assert_eq!(
+            planning(
+                event,
+                Planning {
+                    suspended: true,
+                    ..retry
+                }
+            ),
+            RecoverDraft
+        );
+        assert_eq!(
+            planning(
+                event,
+                Planning {
+                    connection: Connection::Stale,
+                    ..retry
+                }
+            ),
+            ReconcileReview
+        );
+        for _ in 0..2 {
+            assert_eq!(
+                planning(event, retry),
+                AwaitOwner {
+                    url,
+                    retry_browser: true
+                }
+            );
+        }
+        if let Some(old) = previous {
+            assert_eq!(
+                planning(
+                    event,
+                    Planning {
+                        receipt: Some(approval(old)),
+                        ..p
+                    }
+                ),
+                Hold
+            );
+        }
+        if q == REV.proposal {
+            p.receipt = Some(approval(q));
+            assert_eq!(planning(event, p), ExecuteOnce(q));
+            assert_eq!(
+                planning(
+                    Live {
+                        unused: false,
+                        ..event
+                    },
+                    p
+                ),
+                Hold
+            );
+        } else {
+            p.receipt = Some(Receipt {
+                decision: Decision::Changes,
+                ..approval(q)
+            });
+            assert_eq!(planning(event, p), RevisePrivately(q));
+            assert_eq!(card.take().unwrap().proposal, q);
+            previous = Some(q);
+        }
+    }
+
+    use Action::{
+        Advance, CreateOne, FixPrivately, MergeGuarded, OpenPrivateGuide, Release, Update,
+    };
+    let mut requests = vec![];
+    let mut prior = None;
+    for (attempt, head) in [
+        ("first", "cccccccccccccccccccccccccccccccccccccccc"),
+        (REV.attempt, REV.head),
+    ] {
+        let mut d = passing();
+        let rev = Revision {
+            attempt,
+            head,
+            ..REV
+        };
+        d.evidence.current = rev;
+        d.evidence.work.revision = rev;
+        d.checks = Some((rev, Checks::Passed));
+        d.receipt = None;
+        d.previous = prior.map(|p: PullRequest| p.number);
+        d.requests = &requests;
+        d.guide_open = false;
+        let review = live(Stage::PrReview);
+        assert_eq!(
+            delivery(live(Stage::Executing), d),
+            Advance(Stage::CodeReview)
+        );
+        if let Some(old) = prior {
+            d.evidence.review.as_mut().unwrap().revision = old.revision;
+            d.evidence.tests.as_mut().unwrap().revision = old.revision;
+            assert_eq!(delivery(live(Stage::CodeReview), d), Action::Hold);
+        }
+        d.evidence.review.as_mut().unwrap().revision = rev;
+        assert_eq!(
+            delivery(live(Stage::CodeReview), d),
+            Advance(Stage::Testing)
+        );
+        if prior.is_some() {
+            assert_eq!(delivery(live(Stage::Testing), d), Action::Hold);
+        }
+        d.evidence.tests.as_mut().unwrap().revision = rev;
+        assert_eq!(delivery(live(Stage::Testing), d), Advance(Stage::PrReview));
+        let request = PullRequest {
+            revision: rev,
+            review_revision: attempt,
+            ..PR
+        };
+        let mut next = requests.clone();
+        match delivery(review, d) {
+            CreateOne => next.push(request),
+            Update(n) if n == PR.number => next[0] = request,
+            other => panic!("unexpected request action {other:?}"),
+        }
+        assert_eq!(next.len(), 1);
+        d.requests = &next;
+        let guide = Guide {
+            request,
+            ..d.guide.unwrap()
+        };
+        d.guide = Some(guide);
+        assert_eq!(delivery(review, d), OpenPrivateGuide(guide));
+        d.guide_open = true;
+        if let Some(old) = prior {
+            d.receipt = Some(approval(old));
+            assert_eq!(delivery(review, d), Action::Hold);
+            d.receipt = Some(approval(request));
+            assert_eq!(delivery(review, d), Advance(Stage::Merge));
+            assert_eq!(delivery(live(Stage::Merge), d), MergeGuarded(request));
+            d.integration = Some(Integration {
+                request,
+                guarded_head: head,
+                merged: head,
+                verified_on_main: head,
+                dependencies_ready: true,
+            });
+            assert_eq!(delivery(live(Stage::Merge), d), Advance(Stage::Done));
+            assert!(matches!(delivery(live(Stage::Done), d), Release(_)));
+        } else {
+            d.receipt = Some(Receipt {
+                decision: Decision::Changes,
+                ..approval(request)
+            });
+            assert_eq!(delivery(review, d), FixPrivately);
+        }
+        prior = Some(request);
+        requests = next;
+    }
 }
