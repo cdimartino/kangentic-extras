@@ -169,6 +169,13 @@ class Contract(unittest.TestCase):
         self.response("--data", "~/test ?#%", "list")
 
     def test_terminal_configure(self):
+        self.response("configure", status=2)
+        self.response("configure", status=2, flag="--json")
+        self.assertEqual(subprocess.run([CLI, "configure"], env=self.env,
+                                         stdin=subprocess.DEVNULL, capture_output=True).returncode, 5)
+        self.terminal_preview((), b"3\r2\r0\r", b"pending")
+
+    def terminal_preview(self, options, keys, marker, size=(24, 80)):
         import fcntl
         import pty
         import select
@@ -176,17 +183,13 @@ class Contract(unittest.TestCase):
         import termios
         import time
 
-        self.response("configure", status=2)
-        self.response("configure", status=2, flag="--json")
-        self.assertEqual(subprocess.run([CLI, "configure"], env=self.env,
-                                         stdin=subprocess.DEVNULL, capture_output=True).returncode, 5)
         before = self.snapshot()
         master, slave = pty.openpty()
         self.addCleanup(os.close, master)
         self.addCleanup(os.close, slave)
-        fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 24, 80, 0, 0))
+        fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", *size, 0, 0))
         original = termios.tcgetattr(slave)
-        child = subprocess.Popen([CLI, "configure"], env=dict(self.env, NO_COLOR="1"),
+        child = subprocess.Popen([CLI, "configure", *options], env=dict(self.env, NO_COLOR="1"),
                                  stdin=slave, stdout=slave, stderr=slave)
         try:
 
@@ -204,8 +207,8 @@ class Contract(unittest.TestCase):
             setup = until(b"F1")
             self.assertIn(b"\x1b[?1049h", setup)
             self.assertIn(b"\x1b[?25l", setup)
-            os.write(master, b"3\r2\r0\r")
-            until(b"pending")
+            os.write(master, keys)
+            preview = until(marker)
             os.write(master, b"\x04")
             restored = until(b"\x1b[?1049l")
             self.assertIn(b"\x1b[?25h", restored)
@@ -215,6 +218,7 @@ class Contract(unittest.TestCase):
             child.wait()
         self.assertEqual(termios.tcgetattr(slave), original)
         self.assertEqual(self.snapshot(), before)
+        return bytes(setup + preview + restored)
 
     def test_private_transaction(self):
         state = self.home / "state"

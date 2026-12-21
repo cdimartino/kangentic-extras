@@ -38,6 +38,12 @@ on intervening edits or uncertain writes. Preserve missing originals as
 absence. The Ruby manifest is useful for manual recovery and cannot
 authorize a Rust rollback. Reopen and repeat verification after recovery.
 
+An upgrade receipt that only refreshed managed prompts cannot remove
+pre-existing Plannotator waits. Removal stops before writing. A separately
+approved rollback restores the previous prompt revision and keeps those
+waits. To switch to native approval, verify the original installation
+history and review both gates and their instructions together.
+
 ## Optional workflow
 
 A Ruby upgrade selects no workflow. For an eight-stage board, map

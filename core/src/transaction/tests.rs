@@ -542,6 +542,7 @@ fn delivery_scopes_effective_state_and_removal() {
         f.effective.borrow_mut().clear();
         let remove = f.apply(Action::RemoveLayer(report.run));
         let native = read();
+        assert_eq!(row(&native, "1")["wait"], "native");
         assert_eq!(row(&native, "5")["wait"], "native");
         assert_eq!(row(&native, "4")["wait"], "none");
         assert!(
@@ -731,6 +732,9 @@ fn event_prompts_are_versioned_reversible_and_scoped() {
             if (1..=6).contains(&stage) {
                 for field in crate::workflow::SURFACES {
                     row[field] = crate::workflow::legacy_prompt(STAGES[stage], base, layer);
+                    if stage == 1 && field == "recovery" {
+                        row[field] = json!(format!("  {}", row[field].as_str().unwrap()));
+                    }
                 }
             }
         }
@@ -739,15 +743,50 @@ fn event_prompts_are_versioned_reversible_and_scoped() {
         let upgrade = f.apply(action.clone());
         assert!(f.sign(action.clone()).plan.unchanged());
         let installed: Value = config::read(&f.file("a")).unwrap();
-        assert_eq!(
-            installed["columns"][0]["turnEnd"],
-            data["columns"][0]["turnEnd"]
-        );
+        for row in installed["columns"].as_array().unwrap() {
+            let id = row["id"].as_str().unwrap();
+            let expected = data["columns"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|v| v["id"] == id)
+                .unwrap();
+            for field in crate::workflow::SURFACES {
+                assert_eq!(row[field], expected[field]);
+            }
+            match id {
+                "1" | "5" => assert_eq!(row["wait"], if layer { "plannotator" } else { "native" }),
+                "4" => assert_eq!(row["wait"], "none"),
+                _ => (),
+            }
+        }
+        if layer {
+            let remove = Action::RemoveLayer(upgrade.run.clone());
+            let current = fs::read(f.file("a")).unwrap();
+            assert!(f.engine().plan(remove.clone(), 20).is_err());
+            assert_eq!(fs::read(f.file("a")).unwrap(), current);
+        }
         f.apply(Action::Rollback(upgrade.run));
         assert_eq!(fs::read(f.file("a")).unwrap(), old);
         previous["columns"][0]["turnEnd"] = data["columns"][0]["turnEnd"].clone();
         fs::write(f.file("a"), encode(&previous).unwrap()).unwrap();
-        assert!(f.engine().plan(action, 20).is_err());
+        assert!(f.engine().plan(action.clone(), 20).is_err());
+        if layer {
+            fs::write(f.file("a"), old).unwrap();
+            let upgrade = f.apply(action);
+            let remove = Action::RemoveLayer(upgrade.run.clone());
+            let mut edited = installed.clone();
+            edited["columns"][0]["turnEnd"] = json!("user edit");
+            let bytes = encode(&edited).unwrap();
+            fs::write(f.file("a"), &bytes).unwrap();
+            assert!(f.engine().plan(remove, 20).is_err());
+            assert!(
+                f.engine()
+                    .plan(Action::Rollback(upgrade.run.clone()), 20)
+                    .is_err()
+            );
+            assert_eq!(fs::read(f.file("a")).unwrap(), bytes);
+        }
         assert_eq!(data["keep"], Value::Null);
     }
 }
